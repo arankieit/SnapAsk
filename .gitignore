@@ -1,0 +1,22 @@
+# 本地配置与用户数据（含 API Key / 问答记录，绝不入库）
+config.json
+stats.json
+history.jsonl
+app.log
+watch.log
+
+# 构建产物
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+
+# 调试截图（只保留 docs/screenshots 下的）
+/*.png
+!docs/screenshots/*.png
+!/icon.png
+
+# 编辑器
+.vscode/
+.idea/

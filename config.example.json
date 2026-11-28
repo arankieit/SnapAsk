@@ -1,0 +1,50 @@
+{
+  "hotkey": "ctrl+alt+s",
+  "fullscreen_hotkey": "ctrl+alt+shift+s",
+  "quit_hotkey": "ctrl+alt+shift+q",
+  "model": "deepseek-flash",
+  "api_base": "https://api.deepseek.com",
+  "api_key": "",
+  "prompt": "请分析这张截图。若其中包含文字、代码、报错、表格或图表，先准确提取关键内容，再解释其含义并给出结论和可执行建议。用中文回答，分点简洁，不要空洞复述。",
+  "max_tokens": 2000,
+  "copy_image": true,
+  "always_on_top": true,
+  "window_width": 940,
+  "window_height": 700,
+  "window_geometry": "",
+  "magnifier": true,
+  "capture_mode": "fast",
+  "font_scale": 1.0,
+  "translate_target": "自动",
+  "attach_hotkey": "ctrl+alt+a",
+  "ask_before_analyze": true,
+  "ask_presets": [
+    "这是什么意思？",
+    "解释一下这段报错",
+    "检查有没有错误",
+    "总结成要点"
+  ],
+  "attach_prompt": "结合前面的内容，说明这张截图。",
+  "custom_chrome": true,
+  "auto_fit": true,
+  "typing_sound": false,
+  "theme": "light",
+  "clipboard_watch": true,
+  "longshot_max": 3,
+  "history_enabled": false,
+  "persona": "正经",
+  "personas": {
+    "正经": "",
+    "毒舌": "用一个爱吐槽但一针见血的老工程师口吻回答，可以犀利，但要点必须准确。",
+    "夸夸": "用热情洋溢的夸夸风格回答，先肯定亮点再给建议，不要空话。",
+    "文言文": "用简洁的文言文回答，必要时保留代码与英文术语。",
+    "相声": "用相声捧哏逗哏的口气回答，一问一答，末尾要落到准确结论。",
+    "猫娘": "用猫娘的口气回答，句尾偶尔带“喵”，但技术内容必须严谨。",
+    "老教授": "用大学老教授讲课的口吻回答，循循善诱，先讲原理再讲做法。"
+  },
+  "models": [
+    "deepseek-flash",
+    "deepseek-v4-pro"
+  ],
+  "dark_theme": false
+}

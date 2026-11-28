@@ -1,0 +1,6933 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+截问 SnapAsk · 截图提问
+====================
+
+按快捷键 -> 框选屏幕任意区域 -> 自动发给 DeepSeek 视觉模型分析
+-> 弹出的窗口里流式显示回答，可继续追问。
+
+用法
+----
+    pythonw ask_screen.py           # 后台常驻（推荐，无控制台窗口）
+    python ask_screen.py            # 前台运行，便于看日志
+    python ask_screen.py --capture  # 通知已在运行的实例立刻截图
+    python ask_screen.py --quit     # 退出正在运行的实例
+
+快捷键（可在 config.json 里改）
+    框选提问      Ctrl + Alt + D
+    整屏提问      Ctrl + Alt + Shift + D
+    退出程序      Ctrl + Alt + Q
+
+依赖：Pillow、requests（本机已装）；其余全部走 Windows 自带 API。
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import io
+import json
+import math
+import os
+import queue
+import re
+import struct
+import sys
+import threading
+import time
+import traceback
+from ctypes import wintypes
+from pathlib import Path
+
+import requests
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageGrab, ImageTk
+import tkinter as tk
+from tkinter import font as tkfont, messagebox, simpledialog
+from tkinter import ttk
+
+# --------------------------------------------------------------------------
+# 常量与配置
+# --------------------------------------------------------------------------
+
+APP_NAME = "截问 SnapAsk"
+if getattr(sys, "frozen", False):
+    # 打包成 exe：数据写在 exe 旁边，资源从解包目录读
+    BASE_DIR = Path(sys.executable).resolve().parent
+    RES_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+    RES_DIR = BASE_DIR
+CONFIG_PATH = BASE_DIR / "config.json"
+LOG_PATH = BASE_DIR / "app.log"
+
+USER32 = ctypes.WinDLL("user32", use_last_error=True)
+KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+GDI32 = ctypes.WinDLL("gdi32", use_last_error=True)
+DWM = ctypes.WinDLL("dwmapi")
+SHELL32 = ctypes.WinDLL("shell32", use_last_error=True)
+GDI32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
+GDI32.CreateRoundRectRgn.restype = wintypes.HANDLE
+
+# 64 位下句柄/指针必须声明返回类型，否则会被截断成 int
+USER32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+USER32.RegisterHotKey.restype = wintypes.BOOL
+USER32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+USER32.UnregisterHotKey.restype = wintypes.BOOL
+USER32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+USER32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+USER32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+USER32.GetMessageW.restype = wintypes.BOOL
+USER32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+USER32.OpenClipboard.argtypes = [wintypes.HWND]
+USER32.OpenClipboard.restype = wintypes.BOOL
+USER32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+USER32.SetClipboardData.restype = wintypes.HANDLE
+USER32.EmptyClipboard.restype = wintypes.BOOL
+USER32.CloseClipboard.restype = wintypes.BOOL
+USER32.GetDC.argtypes = [wintypes.HWND]
+USER32.GetDC.restype = ctypes.c_void_p
+USER32.ReleaseDC.argtypes = [wintypes.HWND, ctypes.c_void_p]
+USER32.ReleaseDC.restype = ctypes.c_int
+GDI32.GetDeviceCaps.argtypes = [ctypes.c_void_p, ctypes.c_int]
+GDI32.GetDeviceCaps.restype = ctypes.c_int
+
+USER32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+USER32.SetWindowRgn.restype = ctypes.c_int
+USER32.GetForegroundWindow.restype = wintypes.HWND
+USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
+USER32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+USER32.BringWindowToTop.argtypes = [wintypes.HWND]
+USER32.SetForegroundWindow.argtypes = [wintypes.HWND]
+USER32.SetFocus.argtypes = [wintypes.HWND]
+USER32.GetParent.argtypes = [wintypes.HWND]
+USER32.GetParent.restype = wintypes.HWND
+
+KERNEL32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+KERNEL32.CreateMutexW.restype = wintypes.HANDLE
+KERNEL32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+KERNEL32.CreateEventW.restype = wintypes.HANDLE
+KERNEL32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+KERNEL32.OpenEventW.restype = wintypes.HANDLE
+KERNEL32.SetEvent.argtypes = [wintypes.HANDLE]
+KERNEL32.SetEvent.restype = wintypes.BOOL
+KERNEL32.ResetEvent.argtypes = [wintypes.HANDLE]
+KERNEL32.ResetEvent.restype = wintypes.BOOL
+KERNEL32.WaitForMultipleObjects.argtypes = [
+    wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD
+]
+KERNEL32.WaitForMultipleObjects.restype = wintypes.DWORD
+KERNEL32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+KERNEL32.GlobalAlloc.restype = wintypes.HGLOBAL
+KERNEL32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+KERNEL32.GlobalLock.restype = ctypes.c_void_p
+KERNEL32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+KERNEL32.GlobalUnlock.restype = wintypes.BOOL
+
+MUTEX_NAME = "Local\\DeepSeekSnapAsk.Instance"
+QUIT_EVENT = "Local\\DeepSeekSnapAsk.Quit"
+CAPTURE_EVENT = "Local\\DeepSeekSnapAsk.Capture"
+
+WM_HOTKEY = 0x0312
+WM_QUIT = 0x0012
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN = 0x0001, 0x0002, 0x0004, 0x0008
+MOD_NOREPEAT = 0x4000
+
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+
+CF_DIB = 8
+GMEM_MOVEABLE = 0x0002
+
+DEFAULTS = {
+    "hotkey": "ctrl+alt+s",
+    "fullscreen_hotkey": "ctrl+alt+shift+s",
+    "quit_hotkey": "ctrl+alt+shift+q",
+    "model": "deepseek-flash",
+    "api_base": "https://api.deepseek.com",
+    "api_key": "",
+    "prompt": (
+        "请分析这张截图。若其中包含文字、代码、报错、表格或图表，先准确提取关键内容，"
+        "再解释其含义并给出结论和可执行建议。用中文回答，分点简洁，不要空洞复述。"
+    ),
+    "max_tokens": 2000,
+    "copy_image": True,
+    "always_on_top": True,
+    "window_width": 940,
+    "window_height": 700,
+    "window_geometry": "",
+    "magnifier": True,
+    "capture_mode": "fast",
+    "font_scale": 1.0,
+    "translate_target": "自动",
+    "attach_hotkey": "ctrl+alt+a",
+    "ask_before_analyze": True,
+    "ask_presets": ["这是什么意思？", "解释一下这段报错", "检查有没有错误", "总结成要点"],
+    "attach_prompt": "结合前面的内容，说明这张截图。",
+    "custom_chrome": True,
+    "auto_fit": True,
+    "typing_sound": False,
+    "theme": "light",
+    "clipboard_watch": True,
+    "longshot_max": 8,
+    "history_enabled": True,
+    "persona": "正经",
+    "personas": {
+        "正经": "",
+        "毒舌": "用一个爱吐槽但一针见血的老工程师口吻回答，可以犀利，但要点必须准确。",
+        "夸夸": "用热情洋溢的夸夸风格回答，先肯定亮点再给建议，不要空话。",
+        "文言文": "用简洁的文言文回答，必要时保留代码与英文术语。",
+        "相声": "用相声捧哏逗哏的口气回答，一问一答，末尾要落到准确结论。",
+        "猫娘": "用猫娘的口气回答，句尾偶尔带“喵”，但技术内容必须严谨。",
+        "老教授": "用大学老教授讲课的口吻回答，循循善诱，先讲原理再讲做法。",
+    },
+}
+
+# 配置的快捷键被别的软件占用时，按顺序尝试这些备选
+HOTKEY_FALLBACKS = {
+    "capture": ["ctrl+alt+s", "ctrl+shift+s", "ctrl+alt+z", "ctrl+alt+g", "ctrl+alt+f10"],
+    "fullscreen": ["ctrl+alt+shift+s", "ctrl+shift+alt+z", "ctrl+alt+f10"],
+    "quit": ["ctrl+alt+shift+q", "ctrl+alt+shift+x"],
+    "attach": ["ctrl+alt+a", "ctrl+shift+a", "ctrl+alt+f2"],
+}
+
+# 取自 Harness 浅色主题 token（--dsw-alias-*）：白底、墨色文字、发丝线、品牌蓝
+C = {
+    "window": "#ffffff",      # --dsw-alias-bg-base
+    "bg": "#ffffff",
+    "panel": "#ffffff",
+    "panel2": "#f4f5f7",
+    "subtle": "#f9fafb",      # --dsw-static-neutral-bluish-50
+    "hover": "#f1f3f5",       # --dsw-static-neutral-bluish-75
+    "border": "#e3e5e9",      # #0000001f 合成到白底
+    "hairline": "#f0f1f3",    # #0000000a
+    "text": "#0f1115",        # --dsw-alias-label-primary
+    "dim": "#61666b",         # --dsw-alias-label-secondary
+    "dimmer": "#adb2b8",      # --dsw-alias-label-caption
+    "accent": "#4d6bfe",      # DeepSeek 品牌蓝
+    "accent_hover": "#3f5ce6",
+    "accent2": "#4d6bfe",
+    "accent_soft": "#eef2ff",
+    "ok": "#22c55e",
+    "err": "#ec1313",
+    "code_bg": "#f5f6f8",
+}
+
+THEME_LIGHT = dict(C)
+THEME_DARK = {
+    "window": "#1b1d21",
+    "bg": "#1b1d21",
+    "panel": "#1b1d21",
+    "panel2": "#26292e",
+    "subtle": "#20232a",
+    "hover": "#2a2e34",
+    "border": "#3a3f46",
+    "hairline": "#32363c",
+    "text": "#e9ecf1",
+    "dim": "#a2a9b4",
+    "dimmer": "#6f7681",
+    "accent": "#6c8bff",
+    "accent_hover": "#5878f0",
+    "accent2": "#6c8bff",
+    "accent_soft": "#252c44",
+    "ok": "#3ddc84",
+    "err": "#ff5a5a",
+    "code_bg": "#22252b",
+}
+DARK = False
+
+
+def set_theme(dark: bool) -> None:
+    """切换配色；已创建窗口不变，新窗口生效。"""
+    global DARK
+    DARK = bool(dark)
+    C.clear()
+    C.update(THEME_DARK if DARK else THEME_LIGHT)
+    try:
+        _PHOTO_CACHE.clear()
+    except Exception:
+        pass
+
+
+_SCALE: float | None = None
+
+
+def _system_scale() -> float:
+    try:
+        hdc = USER32.GetDC(None)
+        dpi = GDI32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
+        USER32.ReleaseDC(None, hdc)
+        if dpi:
+            return max(1.0, dpi / 96.0)
+    except Exception:
+        pass
+    return 1.0
+
+
+def S(value: float) -> int:
+    """逻辑像素 -> 当前 DPI 下的物理像素。"""
+    global _SCALE
+    if _SCALE is None:
+        _SCALE = _system_scale()
+    return max(1, int(round(value * _SCALE)))
+
+
+_FONT_SCALE = 1.0
+
+
+def F(logical: float) -> int:
+    """逻辑字号 -> Tk 负像素值，可被 font_scale 整体缩放。"""
+    px = S(logical) * _FONT_SCALE
+    return -max(8, int(round(px)))
+
+
+def set_font_scale(value: float) -> None:
+    global _FONT_SCALE
+    try:
+        _FONT_SCALE = max(0.7, min(1.4, float(value)))
+    except (TypeError, ValueError):
+        _FONT_SCALE = 1.0
+
+
+DEFAULT_HINT = ("拖动框选区域　·　双击整屏　·　"
+                "Ctrl+Shift+L 滚动长截图　·　右键 / Esc 取消")
+FONT_UI = "Microsoft YaHei UI"
+FONT_MONO = "Cascadia Mono"
+
+
+def log(msg: str) -> None:
+    """写一行日志；pythonw 下没有控制台，出问题看 app.log。"""
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}\n"
+    try:
+        with LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def alive(widget) -> bool:
+    """安全判断控件是否还存在（已 destroy 的控件再访问会抛 TclError）。"""
+    if widget is None:
+        return False
+    try:
+        return bool(widget.winfo_exists())
+    except tk.TclError:
+        return False
+
+
+def enable_dpi_awareness() -> None:
+    """让 Tk 坐标 == 物理像素，否则高 DPI 下框选会错位。"""
+    try:
+        USER32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+
+
+# --------------------------------------------------------------------------
+# 配置与 API Key
+# --------------------------------------------------------------------------
+
+def load_config() -> dict:
+    cfg = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        try:
+            cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig")))
+        except Exception:
+            log("config.json 解析失败，使用默认配置")
+    else:
+        try:
+            CONFIG_PATH.write_text(
+                json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError:
+            pass
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    try:
+        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
+    except OSError:
+        log("写入 config.json 失败")
+
+
+def resolve_api_key(cfg: dict) -> str:
+    """config.api_key -> 环境变量 -> 本机 DSH 已存的 DEEPSEEK_API_KEY。"""
+    if cfg.get("api_key"):
+        return cfg["api_key"].strip()
+    env = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if env:
+        return env
+    cred = Path.home() / ".dsh" / ".credentials.yaml"
+    if cred.exists():
+        try:
+            m = re.search(r"^\s*DEEPSEEK_API_KEY:\s*(\S+)\s*$", cred.read_text(encoding="utf-8"), re.M)
+            if m:
+                return m.group(1).strip()
+        except OSError:
+            pass
+    return ""
+
+
+# --------------------------------------------------------------------------
+# Win32 小工具
+# --------------------------------------------------------------------------
+
+def parse_hotkey(spec: str):
+    """'ctrl+alt+shift+d' -> (mods, vk)"""
+    parts = [p.strip().lower() for p in spec.split("+") if p.strip()]
+    mods = 0
+    vk = None
+    for p in parts:
+        if p in ("ctrl", "control"):
+            mods |= MOD_CONTROL
+        elif p == "alt":
+            mods |= MOD_ALT
+        elif p == "shift":
+            mods |= MOD_SHIFT
+        elif p in ("win", "super", "meta"):
+            mods |= MOD_WIN
+        elif re.fullmatch(r"f([1-9]|1[0-2])", p):
+            vk = 0x70 + int(p[1:]) - 1
+        elif len(p) == 1 and p.isalpha():
+            vk = ord(p.upper())
+        elif len(p) == 1 and p.isdigit():
+            vk = ord(p)
+        elif p == "space":
+            vk = 0x20
+        else:
+            raise ValueError(f"无法识别的按键: {p}")
+    if vk is None:
+        raise ValueError("快捷键缺少主键")
+    return mods, vk
+
+
+def acquire_instance() -> bool:
+    global _mutex
+    _mutex = KERNEL32.CreateMutexW(None, False, MUTEX_NAME)
+    return KERNEL32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+def signal_event(name: str) -> None:
+    h = KERNEL32.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
+    if h:
+        KERNEL32.SetEvent(h)
+        KERNEL32.CloseHandle(h)
+
+
+try:
+    USER32.CreateWindowExW.restype = wintypes.HWND
+    USER32.CreatePopupMenu.restype = wintypes.HMENU
+    USER32.TrackPopupMenu.restype = ctypes.c_int
+    USER32.LoadImageW.restype = wintypes.HANDLE
+    USER32.LoadIconW.restype = wintypes.HANDLE
+    USER32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    USER32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                                  ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    USER32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t,
+                                   wintypes.LPCWSTR]
+    USER32.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, wintypes.HWND,
+                                      ctypes.c_void_p]
+    SHELL32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+    SHELL32.Shell_NotifyIconW.restype = wintypes.BOOL
+except Exception:
+    pass
+
+
+class _NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uID", wintypes.UINT),
+        ("uFlags", wintypes.UINT),
+        ("uCallbackMessage", wintypes.UINT),
+        ("hIcon", wintypes.HANDLE),
+        ("szTip", ctypes.c_wchar * 128),
+        ("dwState", wintypes.DWORD),
+        ("dwStateMask", wintypes.DWORD),
+        ("szInfo", ctypes.c_wchar * 256),
+        ("uVersion", wintypes.UINT),
+        ("szInfoTitle", ctypes.c_wchar * 64),
+        ("dwInfoFlags", wintypes.DWORD),
+        ("guidItem", wintypes.BYTE * 16),
+        ("hBalloonIcon", wintypes.HANDLE),
+    ]
+
+
+def _integrity_level() -> str:
+    """返回当前进程的完整性级别（Medium / High…），用于诊断托盘权限问题。"""
+    try:
+        import ctypes.wintypes as _wt
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        k32 = KERNEL32
+        k32.GetCurrentProcess.restype = _wt.HANDLE
+        k32.OpenProcessToken.argtypes = [_wt.HANDLE, _wt.DWORD,
+                                         ctypes.POINTER(_wt.HANDLE)]
+        tok = _wt.HANDLE()
+        if not k32.OpenProcessToken(k32.GetCurrentProcess(), 0x0008,
+                                    ctypes.byref(tok)):
+            return "?"
+        size = _wt.DWORD(0)
+        adv.GetTokenInformation(tok, 25, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(max(16, size.value))
+        if not adv.GetTokenInformation(tok, 25, buf, size.value,
+                                       ctypes.byref(size)):
+            return "?"
+        # TOKEN_MANDATORY_LABEL = { PSID Sid; DWORD Attributes; }
+        sid_addr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        if not sid_addr:
+            return "?"
+        raw = ctypes.string_at(sid_addr, 32)
+        count = raw[1]
+        off = 8 + 4 * max(0, count - 1)
+        rid = int.from_bytes(raw[off:off + 4], "little")
+        return {0x1000: "Low", 0x2000: "Medium", 0x3000: "High",
+                0x4000: "System"}.get(rid, hex(rid))
+    except Exception:
+        return "?"
+
+
+class TrayIcon:
+    """任务栏托盘图标：左键截图，右键菜单（截图/全屏/历史/设置/退出）。"""
+
+    WM_TRAY = 0x8001
+    CMD_CAPTURE, CMD_FULL, CMD_HISTORY, CMD_SETTINGS, CMD_QUIT = 1, 2, 3, 4, 5
+
+    def __init__(self, tip: str, on_command):
+        self.on_command = on_command
+        self.hwnd = None
+        self._tid = 0
+        self._thread = None
+        self._tip = tip
+        self.ok = False
+        try:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        except Exception:
+            log("托盘线程启动失败：\n" + traceback.format_exc())
+
+    # ---------- 内部 ----------
+    def _run(self) -> None:
+        try:
+            self._tid = KERNEL32.GetCurrentThreadId()
+            ex = 0
+            # 用真实的隐藏窗口（不是 message-only），托盘 API 对前者更友好
+            self.hwnd = USER32.CreateWindowExW(
+                ex, "STATIC", "SnapAskTray", 0x80000000, 0, 0, 0, 0, None,
+                None, None, None)
+            if not self.hwnd:
+                log("托盘窗口创建失败")
+                return
+            icon = 0
+            for path in (RES_DIR / "icon.ico", BASE_DIR / "icon.ico"):
+                try:
+                    if path.exists():
+                        icon = USER32.LoadImageW(None, str(path), 1, 0, 0, 0x10)
+                        if icon:
+                            break
+                except Exception:
+                    log("加载托盘图标失败：\n" + traceback.format_exc())
+            if not icon:
+                try:
+                    icon = USER32.LoadIconW(None, ctypes.c_void_p(32512))
+                except Exception:
+                    icon = 0
+            log(f"托盘图标句柄: {icon}")
+
+            self._nid = _NOTIFYICONDATAW()
+            self._nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+            self._nid.hWnd = self.hwnd
+            self._nid.uID = 1
+            self._nid.uFlags = 0x1 | 0x2 | 0x4          # MESSAGE | ICON | TIP
+            self._nid.uCallbackMessage = self.WM_TRAY
+            self._nid.hIcon = icon
+            try:
+                self._nid.szTip = self._tip[:120]
+            except Exception:
+                pass
+            log(f"进程完整性级别: {_integrity_level()}")
+            self.ok = False
+            for attempt in range(4):
+                self.ok = bool(SHELL32.Shell_NotifyIconW(0, ctypes.byref(self._nid)))
+                if self.ok:
+                    break
+                log(f"托盘添加失败（第 {attempt + 1} 次），错误码 {ctypes.get_last_error()}")
+                time.sleep(0.4)
+            log(f"托盘图标已添加: {self.ok}")
+            if not self.ok:
+                # 有时 Explorer 的托盘还没准备好，稍后再试一次
+                for delay in (5000, 15000):
+                    time.sleep(delay / 1000.0)
+                    if SHELL32.Shell_NotifyIconW(0, ctypes.byref(self._nid)):
+                        self.ok = True
+                        log("托盘图标补挂成功")
+                        break
+
+            msg = wintypes.MSG()
+            while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+                if msg.message == self.WM_TRAY:
+                    low = msg.lParam & 0xFFFF
+                    if low == 0x0202:                # WM_LBUTTONUP
+                        self._emit("capture")
+                    elif low == 0x0205:              # WM_RBUTTONUP
+                        self._menu()
+            try:
+                SHELL32.Shell_NotifyIconW(2, ctypes.byref(self._nid))   # NIM_DELETE
+            except Exception:
+                pass
+        except Exception:
+            log("托盘线程异常：\n" + traceback.format_exc())
+
+    def _emit(self, cmd: str) -> None:
+        try:
+            self.on_command(cmd)
+        except Exception:
+            log("托盘命令失败：\n" + traceback.format_exc())
+
+    def _menu(self) -> None:
+        try:
+            USER32.SetForegroundWindow(self.hwnd)
+            menu = USER32.CreatePopupMenu()
+            for text, cid in (("截图（Ctrl+Alt+S）", self.CMD_CAPTURE),
+                              ("全屏截图", self.CMD_FULL),
+                              ("", 0),
+                              ("对话历史", self.CMD_HISTORY),
+                              ("设置", self.CMD_SETTINGS),
+                              ("", 0),
+                              ("退出", self.CMD_QUIT)):
+                if cid == 0:
+                    USER32.AppendMenuW(menu, 0x800, 0, None)     # MF_SEPARATOR
+                else:
+                    USER32.AppendMenuW(menu, 0, cid, text)
+            pt = wintypes.POINT()
+            USER32.GetCursorPos(ctypes.byref(pt))
+            cmd = USER32.TrackPopupMenu(menu, 0x100 | 0x2, pt.x, pt.y, 0,
+                                        self.hwnd, None)
+            USER32.PostMessageW(self.hwnd, 0, 0, 0)
+            USER32.DestroyMenu(menu)
+            mapping = {self.CMD_CAPTURE: "capture", self.CMD_FULL: "fullscreen",
+                       self.CMD_HISTORY: "history", self.CMD_SETTINGS: "settings",
+                       self.CMD_QUIT: "quit"}
+            if cmd in mapping:
+                self._emit(mapping[cmd])
+        except Exception:
+            log("托盘菜单失败：\n" + traceback.format_exc())
+
+    def destroy(self) -> None:
+        try:
+            if self.hwnd:
+                USER32.PostMessageW(self.hwnd, 0x0012, 0, 0)   # WM_QUIT
+        except Exception:
+            pass
+        self.ok = False
+class HotkeyThread(threading.Thread):
+    """独立线程跑 RegisterHotKey + 消息循环。"""
+
+    def __init__(self, bindings, out_q: queue.Queue):
+        super().__init__(daemon=True)
+        self.bindings = bindings  # [(id, mods, vk, label)]
+        self.q = out_q
+        self.tid = None
+
+    def run(self) -> None:
+        self.tid = KERNEL32.GetCurrentThreadId()
+        try:
+            self._loop()
+        except Exception:
+            log("热键线程异常退出：\n" + traceback.format_exc())
+
+    def _loop(self) -> None:
+        for hid, mods, vk, label in self.bindings:
+            if not USER32.RegisterHotKey(None, hid, mods | MOD_NOREPEAT, vk):
+                self.q.put(("hotkey_fail", label))
+        msg = wintypes.MSG()
+        while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == WM_HOTKEY:
+                self.q.put(("hotkey", msg.wParam))
+        for hid, *_ in self.bindings:
+            USER32.UnregisterHotKey(None, hid)
+
+    def stop(self) -> None:
+        if self.tid:
+            USER32.PostThreadMessageW(self.tid, WM_QUIT, 0, 0)
+
+
+def copy_image_to_clipboard(img: Image.Image) -> None:
+    """把 PIL 图片放进剪贴板（CF_DIB，自下而上 32 位）。"""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    raw = rgb.tobytes()
+    rows = []
+    for y in range(h - 1, -1, -1):
+        line = raw[y * w * 3:(y + 1) * w * 3]
+        px = bytearray(w * 4)
+        px[0::4] = line[2::3]
+        px[1::4] = line[1::3]
+        px[2::4] = line[0::3]
+        px[3::4] = b"\xff" * w
+        rows.append(bytes(px))
+    pixels = b"".join(rows)
+    header = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 32, 0, len(pixels), 0, 0, 0, 0)
+    data = header + pixels
+
+    hmem = KERNEL32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    ptr = KERNEL32.GlobalLock(hmem)
+    ctypes.memmove(ptr, data, len(data))
+    KERNEL32.GlobalUnlock(hmem)
+    if USER32.OpenClipboard(None):
+        USER32.EmptyClipboard()
+        USER32.SetClipboardData(CF_DIB, hmem)
+        USER32.CloseClipboard()
+
+
+# --------------------------------------------------------------------------
+# DeepSeek 客户端
+# --------------------------------------------------------------------------
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class DeepSeekClient:
+    def __init__(self, key: str, base: str, model: str, max_tokens: int):
+        self.key = key
+        self.base = base.rstrip("/")
+        self.model = model
+        self.max_tokens = max_tokens
+
+    def chat_stream(self, messages, on_delta, cancel: threading.Event):
+        """流式请求，返回 (完整文本, usage dict)。"""
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": self.max_tokens,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.key}",
+            "Content-Type": "application/json",
+        }
+        text_parts: list[str] = []
+        usage = {}
+        try:
+            with requests.post(
+                f"{self.base}/chat/completions",
+                headers=headers,
+                json=payload,
+                stream=True,
+                timeout=(15, 180),
+            ) as resp:
+                if resp.status_code != 200:
+                    raise ApiError(friendly_http_error(resp), resp.status_code)
+                for line in resp.iter_lines(decode_unicode=True):
+                    if cancel.is_set():
+                        break
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if obj.get("usage"):
+                        usage = obj["usage"]
+                    for ch in obj.get("choices") or []:
+                        delta = ch.get("delta") or {}
+                        piece = delta.get("content")
+                        if piece:
+                            text_parts.append(piece)
+                            on_delta(piece)
+        except requests.Timeout:
+            raise ApiError("请求超时，请检查网络后重试")
+        except requests.RequestException as e:
+            raise ApiError(f"网络错误：{e}")
+        return "".join(text_parts), usage
+
+
+    def list_models(self) -> list:
+        try:
+            resp = requests.get(f"{self.base}/models",
+                                headers={"Authorization": f"Bearer {self.key}"},
+                                timeout=6)
+            if resp.status_code == 200:
+                data = resp.json().get("data") or []
+                ids = [str(m.get("id")) for m in data if m.get("id")]
+                if ids:
+                    return ids
+        except Exception:
+            log("获取模型列表失败：\n" + traceback.format_exc())
+        return []
+
+    def json_completion(self, messages, max_tokens: int = 1200) -> dict:
+        """非流式 + JSON 输出，用于翻译这类结构化小任务。"""
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {"Authorization": f"Bearer {self.key}",
+                   "Content-Type": "application/json"}
+        try:
+            resp = requests.post(f"{self.base}/chat/completions", headers=headers,
+                                 json=payload, timeout=(15, 60))
+        except requests.Timeout:
+            raise ApiError("翻译超时，请稍后重试")
+        except requests.RequestException as e:
+            raise ApiError(f"网络错误：{e}")
+        if resp.status_code == 400:
+            # 有些部署不支持 response_format，退回普通输出
+            payload.pop("response_format", None)
+            resp = requests.post(f"{self.base}/chat/completions", headers=headers,
+                                 json=payload, timeout=(15, 60))
+        if resp.status_code != 200:
+            raise ApiError(friendly_http_error(resp), resp.status_code)
+        try:
+            content = resp.json()["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, ValueError):
+            raise ApiError("返回格式异常")
+        return parse_json_loose(content)
+
+    def ocr_image(self, image):
+        """识别文字；图里有数学公式时同时给出 LaTeX。返回 dict。"""
+        prompt = (
+            "识别图片中的全部文字，按原有换行原样输出；如果图中包含数学公式，"
+            "把公式在文字中的位置写成占位符 [公式1]、[公式2]…，并给出对应的 LaTeX。"
+            "只输出 JSON，不要任何解释，字段固定为："
+            '{"text": "识别到的文字（公式位置用 [公式N] 占位）", '
+            '"formulas": [{"index": 1, "latex": "LaTeX 代码"}]}'
+            "；没有公式时 formulas 给空数组。"
+        )
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": image_to_data_url(image),
+                                                "detail": "original"}},
+        ]
+        data = self.json_completion([{"role": "user", "content": content}],
+                                    max_tokens=1600)
+        text = str(data.get("text") or "").strip()
+        if not text:
+            raise ApiError("没有识别到文字")
+        formulas = []
+        for item in (data.get("formulas") or []):
+            try:
+                latex = str(item.get("latex") or "").strip()
+                if latex:
+                    formulas.append(latex)
+            except Exception:
+                continue
+        return {"text": text, "formulas": formulas}
+
+    def translate_image(self, image, target: str = "") -> dict:
+        target = (target or "").strip()
+        auto = target in ("", "自动", "auto", "Auto")
+        if auto:
+            rule = "原文是中文就翻成英文，其他语言一律翻成中文。"
+        else:
+            rule = f"一律翻译成{target}（即使原文已经是{target}，也要给出更自然的{target}表达）。"
+        prompt = (
+            "你是翻译工具。第一步：识别图片中的全部文字，保留原有换行与标点；"
+            f"第二步：翻译它——{rule}"
+            "只输出 JSON，不要任何解释，字段固定为："
+            '{"lang": "原文语言（中文/英文/日文…）", "original": "识别出的原文", '
+            '"translation": "译文"}'
+        )
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": image_to_data_url(image),
+                                                "detail": "original"}},
+        ]
+        data = self.json_completion([{"role": "user", "content": content}], max_tokens=800)
+        original = str(data.get("original") or "").strip()
+        translation = str(data.get("translation") or "").strip()
+        if not translation:
+            raise ApiError("没有拿到译文，换个区域再试")
+        return {"lang": str(data.get("lang") or "").strip() or "原文",
+                "original": original, "translation": translation}
+
+
+def parse_json_loose(text: str) -> dict:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:]
+    start, end = text.find("{"), text.rfind("}")
+    if start >= 0 and end > start:
+        text = text[start:end + 1]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+
+
+def friendly_http_error(resp) -> str:
+    try:
+        body = resp.json()
+        msg = body.get("error", {}).get("message") or json.dumps(body, ensure_ascii=False)[:300]
+    except Exception:
+        msg = resp.text[:300]
+    hints = {
+        400: "请求格式错误",
+        401: "API Key 无效或已失效",
+        402: "账户余额不足",
+        422: "参数不合法",
+        429: "请求太频繁，稍后再试",
+        500: "服务端错误，稍后重试",
+        503: "服务繁忙，稍后重试",
+    }
+    hint = hints.get(resp.status_code, f"HTTP {resp.status_code}")
+    return f"{hint}：{msg}"
+
+
+def image_to_data_url(img: Image.Image) -> str:
+    # 只在内存缓冲里编码，绝不落盘
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+# --------------------------------------------------------------------------
+# 框选遮罩
+# --------------------------------------------------------------------------
+
+try:
+    USER32.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+    USER32.ChildWindowFromPointEx.restype = wintypes.HWND
+    USER32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    USER32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+except Exception:
+    pass
+
+CWP_SKIPINVISIBLE, CWP_SKIPDISABLED, CWP_SKIPTRANSPARENT = 0x1, 0x2, 0x4
+
+try:
+    GDI32.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int]
+    GDI32.CreateRectRgn.restype = wintypes.HRGN
+    GDI32.CombineRgn.argtypes = [wintypes.HRGN, wintypes.HRGN, wintypes.HRGN,
+                                 ctypes.c_int]
+    GDI32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    USER32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+    USER32.SetCapture.argtypes = [wintypes.HWND]
+    USER32.ReleaseCapture.argtypes = []
+except Exception:
+    log("区域 API 声明失败：\n" + traceback.format_exc())
+
+RGN_DIFF = 4
+
+
+def punch_hole(hwnd, w: int, h: int, cut=None) -> None:
+    """把窗口区域挖掉 cut（窗口坐标），让选区里透出未压暗的桌面。"""
+    try:
+        full = GDI32.CreateRectRgn(0, 0, int(w), int(h))
+        if cut:
+            x1, y1, x2, y2 = [int(v) for v in cut]
+            x1 = max(0, x1 + 1)
+            y1 = max(0, y1 + 1)
+            x2 = min(int(w), x2 - 1)
+            y2 = min(int(h), y2 - 1)
+            if x2 - x1 > 2 and y2 - y1 > 2:
+                inner = GDI32.CreateRectRgn(x1, y1, x2, y2)
+                GDI32.CombineRgn(full, full, inner, RGN_DIFF)
+                GDI32.DeleteObject(inner)
+        USER32.SetWindowRgn(hwnd, full, True)
+    except Exception:
+        log("挖孔失败：\n" + traceback.format_exc())
+
+
+_ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+def _enum_windows() -> list:
+    out = []
+
+    def cb(hwnd, _lp):
+        out.append(hwnd)
+        return True
+
+    USER32.EnumWindows(_ENUM_PROC(cb), 0)
+    return out
+
+
+def deepest_window_at(x: int, y: int, exclude=()) -> tuple | None:
+    """返回 (hwnd, rect)：屏幕坐标 (x,y) 处最上层的可见窗口，尽量下钻到子控件。"""
+    try:
+        for hwnd in _enum_windows():
+            if hwnd in exclude:
+                continue
+            if not USER32.IsWindowVisible(hwnd) or USER32.IsIconic(hwnd):
+                continue
+            r = wintypes.RECT()
+            if not USER32.GetWindowRect(hwnd, ctypes.byref(r)):
+                continue
+            if not (r.left <= x < r.right and r.top <= y < r.bottom):
+                continue
+            if r.right - r.left < 4 or r.bottom - r.top < 4:
+                continue
+            cur = hwnd
+            for _ in range(6):
+                pt = wintypes.POINT(x, y)
+                USER32.ScreenToClient(cur, ctypes.byref(pt))
+                child = USER32.ChildWindowFromPointEx(
+                    cur, pt, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
+                if not child or child == cur:
+                    break
+                cur = child
+            rr = wintypes.RECT()
+            USER32.GetWindowRect(cur, ctypes.byref(rr))
+            if rr.right - rr.left < 4 or rr.bottom - rr.top < 4:
+                continue
+            return cur, (rr.left, rr.top, rr.right, rr.bottom)
+    except Exception:
+        log(traceback.format_exc())
+    return None
+
+
+class CaptureOverlay(tk.Toplevel):
+    """全屏冻结画面 + 框选。窗口常驻复用，只在启动时创建一次。"""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg="#000000")
+
+        self.vx = USER32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+        self.vy = USER32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+        self.vw = USER32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+        self.vh = USER32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+        self.geometry(f"{self.vw}x{self.vh}+{self.vx}+{self.vy}")
+
+        cv = tk.Canvas(self, width=self.vw, height=self.vh, highlightthickness=0,
+                       bd=0, bg="#000000", cursor="crosshair")
+        cv.pack(fill="both", expand=True)
+        self.canvas = cv
+
+        # 悬停高亮：整个窗口/控件的外框
+        self.hover_fill = cv.create_rectangle(0, 0, 0, 0, outline="",
+                                              fill=C["accent"], stipple="gray12",
+                                              state="hidden")
+        self.hover_rect = cv.create_rectangle(0, 0, 0, 0, outline=C["accent"],
+                                              width=S(2), state="hidden")
+        self.hover_bg = cv.create_rectangle(0, 0, 0, 0, outline="", fill="#0f1115",
+                                            stipple="gray50", state="hidden")
+        self.hover_text = cv.create_text(0, 0, text="", anchor="nw", fill="#ffffff",
+                                         font=(FONT_UI, F(11)), state="hidden")
+
+        self.image = Image.new("RGB", (self.vw, self.vh), "#000000")
+        self.photo = ImageTk.PhotoImage(self.image)
+        self.image_item = cv.create_image(0, 0, image=self.photo, anchor="nw")
+
+        self.clear_item = cv.create_image(0, 0, anchor="nw", state="hidden")
+        self._clear_photo = None
+        self._clear_rect = None
+        self._dim_photo = None
+        self.dims = [
+            cv.create_rectangle(0, 0, 0, 0, fill="#000000", outline="", stipple="gray50")
+            for _ in range(4)
+        ]
+        cv.coords(self.dims[0], 0, 0, self.vw, self.vh)
+
+        self.ch_v = cv.create_line(0, 0, 0, 0, fill=C["accent"], width=1, state="hidden")
+        self.ch_h = cv.create_line(0, 0, 0, 0, fill=C["accent"], width=1, state="hidden")
+
+        self.sel_white = cv.create_rectangle(0, 0, 0, 0, outline="#ffffff", width=1,
+                                             state="hidden")
+        self.sel = cv.create_rectangle(0, 0, 0, 0, outline=C["accent"],
+                                       width=max(2, S(2)), state="hidden")
+        self.handles = [
+            cv.create_rectangle(0, 0, 0, 0, fill="#ffffff", outline=C["accent"],
+                                width=1, state="hidden")
+            for _ in range(4)
+        ]
+
+        self.badge = round_rect(cv, 0, 0, 0, 0, S(7), fill="#0f1115", outline="",
+                                state="hidden")
+        self.badge_text = cv.create_text(0, 0, text="", anchor="nw", state="hidden",
+                                         fill="#ffffff", font=(FONT_UI, F(12)))
+        self._badge_size = ""
+        self._badge_dim = (S(90), S(20))
+
+        self.hint_text = cv.create_text(self.vw // 2, S(46), text=DEFAULT_HINT,
+                                        fill=C["text"], font=(FONT_UI, F(13)),
+                                        anchor="center")
+        self.hint_pill = round_rect(cv, 0, 0, 0, 0, S(14), fill="#ffffff",
+                                    outline=C["border"])
+        self._layout_hint()
+
+        self.loupe_size = S(104)
+        self.loupe = [round_rect(cv, 0, 0, 0, 0, S(12), fill="#ffffff",
+                                 outline=C["border"], state="hidden")]
+        self.loupe_img = cv.create_image(0, 0, anchor="nw", state="hidden")
+        self.loupe_v = cv.create_line(0, 0, 0, 0, fill=C["accent"], width=1, state="hidden")
+        self.loupe_h = cv.create_line(0, 0, 0, 0, fill=C["accent"], width=1, state="hidden")
+        self._loupe_photo = None
+
+        self.start = None
+        self.dragging = False
+        self.magnifier_on = True
+        self._dim_mode = False
+        self._mx = self.vw // 2
+        self._my = self.vh // 2
+        self._pending = None
+        self._on_done = None
+        self._on_cancel = None
+        self._active = False
+
+        cv.bind("<Motion>", self._on_motion)
+        cv.bind("<ButtonPress-1>", self._on_press)
+        cv.bind("<B1-Motion>", self._on_drag)
+        cv.bind("<ButtonRelease-1>", self._on_release)
+        cv.bind("<Button-3>", lambda e: self._cancel())
+        cv.bind("<Double-Button-1>", self._select_all)
+        self.bind("<Escape>", lambda e: self._cancel())
+        self.bind("<Control-Shift-L>", lambda e: self._longshot())
+
+    # ---------------- 复用：显示 / 收起 ----------------
+    def show_dim(self, on_done, on_cancel, hint=None, on_longshot=None) -> None:
+        """不预抓屏：整窗半透明压暗，松手后再按选区抓图。"""
+        self._dim_mode = True
+        self.image = None
+        self.magnifier_on = False
+        self._on_done = on_done
+        self._on_cancel = on_cancel
+        self.on_longshot = on_longshot
+        self._active = True
+        self.start = None
+        self.dragging = False
+        self._badge_size = ""
+
+        cv = self.canvas
+        cv.itemconfigure(self.image_item, state="hidden")
+        for item in self.dims:
+            cv.itemconfigure(item, state="hidden")
+        cv.itemconfigure(self.hint_text, text=hint or DEFAULT_HINT)
+        self._layout_hint()
+        for item in (self.ch_v, self.ch_h, self.sel, self.sel_white, self.badge,
+                     self.badge_text, *self.handles,
+                     self.loupe[0], self.loupe_img, self.loupe_v, self.loupe_h):
+            cv.itemconfigure(item, state="hidden")
+
+        self.attributes("-alpha", 0.45)
+        try:
+            px, py = self.winfo_pointerxy()
+            self._mx, self._my = px - self.vx, py - self.vy
+        except tk.TclError:
+            pass
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+        self._apply()
+
+    def show(self, image, on_done, on_cancel, magnifier=True, hint=None,
+             on_longshot=None) -> None:
+        self._dim_mode = False
+        self.attributes("-alpha", 1.0)
+        self.canvas.itemconfigure(self.image_item, state="normal")
+        for item in self.dims:
+            self.canvas.itemconfigure(item, state="normal")
+        self.image = image
+        self.magnifier_on = magnifier
+        self._on_done = on_done
+        self._on_cancel = on_cancel
+        self.on_longshot = on_longshot
+        self._active = True
+        self.start = None
+        self.dragging = False
+        self._badge_size = ""
+        self._hover_bbox = None
+        self._hover_pt = None
+        self._hover_last = None
+        self._hover_t = 0.0
+        try:
+            self.canvas.itemconfigure(self.hover_rect, state="hidden")
+            self.canvas.itemconfigure(self.hover_text, state="hidden")
+        except tk.TclError:
+            pass
+
+        t_a = time.perf_counter()
+        self.photo = ImageTk.PhotoImage(image)
+        try:
+            from PIL import ImageEnhance
+            dimmed = ImageEnhance.Brightness(image).enhance(0.45)
+            self._dim_photo = ImageTk.PhotoImage(dimmed)
+        except Exception:
+            self._dim_photo = self.photo
+        self.canvas.itemconfigure(self.image_item,
+                                  image=self._dim_photo or self.photo)
+        for item in self.dims:
+            self.canvas.itemconfigure(item, fill="", outline="")
+        self.canvas.itemconfigure(self.clear_item, state="hidden")
+        t_b = time.perf_counter()
+
+        self.canvas.itemconfigure(self.hint_text, text=hint or DEFAULT_HINT)
+        self._layout_hint()
+
+        cv = self.canvas
+        for item in (self.ch_v, self.ch_h, self.sel, self.sel_white, self.badge,
+                     self.badge_text, *self.handles):
+            cv.itemconfigure(item, state="hidden")
+        for item in (self.loupe[0], self.loupe_img, self.loupe_v, self.loupe_h):
+            cv.itemconfigure(item, state="hidden")
+        cv.coords(self.dims[0], 0, 0, self.vw, self.vh)
+        for item in self.dims[1:]:
+            cv.coords(item, 0, 0, 0, 0)
+
+        try:
+            px, py = self.winfo_pointerxy()
+            self._mx, self._my = px - self.vx, py - self.vy
+        except tk.TclError:
+            pass
+
+        self.deiconify()
+        self.lift()
+        t_c = time.perf_counter()
+        self.focus_force()
+        self._apply()
+        log("遮罩分段: 图像=%.0fms 映射=%.0fms 前台+首帧=%.0fms" % (
+            (t_b - t_a) * 1000, (t_c - t_b) * 1000, (time.perf_counter() - t_c) * 1000))
+
+    def _layout_hint(self) -> None:
+        cv = self.canvas
+        box = cv.bbox(self.hint_text)
+        if box:
+            cv.coords(self.hint_pill, *_round_pts(box[0] - S(20), box[1] - S(11),
+                                                  box[2] + S(20), box[3] + S(11), S(14)))
+            cv.tag_lower(self.hint_pill, self.hint_text)
+
+    def _hide_self(self) -> None:
+        try:
+            self.canvas.itemconfigure(self.clear_item, state="hidden")
+            self._clear_rect = None
+        except tk.TclError:
+            pass
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            punch_hole(hwnd, self.vw, self.vh, None)
+            USER32.ReleaseCapture()
+        except Exception:
+            pass
+        self._active = False
+        self._on_done = None
+        self._on_cancel = None
+        if self._pending is not None:
+            try:
+                self.after_cancel(self._pending)
+            except tk.TclError:
+                pass
+            self._pending = None
+        try:
+            self.withdraw()
+        except tk.TclError:
+            pass
+        try:
+            self.attributes("-alpha", 1.0)
+        except tk.TclError:
+            pass
+
+    # ---------------- 交互 ----------------
+    def _schedule(self) -> None:
+        if self._pending is None:
+            self._pending = self.after(6, self._apply)
+
+    def _on_motion(self, e) -> None:
+        self._mx, self._my = e.x, e.y
+        self._schedule()
+
+    def _apply(self) -> None:
+        self._pending = None
+        if not self._active or not alive(self):
+            return
+        if self.dragging and self.start:
+            self._apply_drag(self._mx, self._my)
+        else:
+            self._draw_crosshair(self._mx, self._my)
+            self._update_hover(self._mx, self._my)
+            self._update_loupe(self._mx, self._my)
+
+    def _show_clear(self, x1, y1, x2, y2) -> None:
+        """把选区内恢复成原本亮度，做出 Windows 截图那种「内亮外暗」。"""
+        if self.image is None:
+            return                    # 快速模式没有冻结画面，靠挖孔实现内亮外暗
+        try:
+            w, h = int(x2 - x1), int(y2 - y1)
+            if w < 3 or h < 3:
+                self.canvas.itemconfigure(self.clear_item, state="hidden")
+                self._clear_rect = None
+                return
+            rect = (x1, y1, x2, y2)
+            last = self._clear_rect
+            if last and abs(last[2] - x2) < 2 and abs(last[3] - y2) < 2 \
+                    and abs(last[0] - x1) < 2 and abs(last[1] - y1) < 2:
+                return
+            now = time.perf_counter()
+            if last and now - getattr(self, "_clear_t", 0) < 0.035:
+                # 位置先跟上，图像稍后更新
+                self.canvas.coords(self.clear_item, x1, y1)
+                return
+            self._clear_t = now
+            crop = self.image.crop((int(x1), int(y1), int(x1) + w, int(y1) + h))
+            self._clear_photo = ImageTk.PhotoImage(crop)
+            self._clear_rect = rect
+            self.canvas.itemconfigure(self.clear_item, image=self._clear_photo,
+                                      state="normal")
+            self.canvas.coords(self.clear_item, x1, y1)
+        except Exception:
+            log("清晰区域绘制失败：\n" + traceback.format_exc())
+
+    def _draw_crosshair(self, x, y) -> None:
+        cv = self.canvas
+        cv.coords(self.ch_v, x, 0, x, self.vh)
+        cv.coords(self.ch_h, 0, y, self.vw, y)
+        cv.itemconfigure(self.ch_v, state="normal")
+        cv.itemconfigure(self.ch_h, state="normal")
+
+    def _update_hover(self, x, y) -> None:
+        """鼠标悬停时高亮光标下的窗口或控件，单击直接选中。"""
+        cv = self.canvas
+        if not self._active or self._dim_mode:
+            cv.itemconfigure(self.hover_rect, state="hidden")
+            cv.itemconfigure(self.hover_text, state="hidden")
+            self._hover_bbox = None
+            return
+        if self._hover_last and abs(self._hover_last[0] - x) < 3 \
+                and abs(self._hover_last[1] - y) < 3:
+            return
+        now = time.perf_counter()
+        if getattr(self, "_hover_t", 0) and now - self._hover_t < 0.05:
+            return
+        self._hover_t = now
+        self._hover_last = (x, y)
+        exclude = set()
+        try:
+            raw = self.winfo_id()
+            exclude = {raw, USER32.GetParent(raw) or raw}
+        except tk.TclError:
+            pass
+        found = deepest_window_at(self.vx + x, self.vy + y, exclude)
+        if not found:
+            for item in (self.hover_fill, self.hover_rect, self.hover_bg,
+                         self.hover_text):
+                cv.itemconfigure(item, state="hidden")
+            self._hover_bbox = None
+            return
+        _hwnd, (l, t, r, b) = found
+        x1, y1 = l - self.vx, t - self.vy
+        x2, y2 = r - self.vx, b - self.vy
+        self._hover_bbox = (max(0, x1), max(0, y1), min(self.vw, x2), min(self.vh, y2))
+        cv.coords(self.hover_fill, *self._hover_bbox)
+        cv.coords(self.hover_rect, *self._hover_bbox)
+        cv.itemconfigure(self.hover_fill, state="normal")
+        cv.itemconfigure(self.hover_rect, state="normal")
+        label = f"{x2 - x1} × {y2 - y1}"
+        cv.itemconfigure(self.hover_text, text=label, state="normal")
+        bx, by = self._hover_bbox[0] + S(6), self._hover_bbox[1] + S(6)
+        cv.coords(self.hover_text, bx, by)
+        bb = cv.bbox(self.hover_text) or (bx, by, bx + 60, by + 18)
+        cv.coords(self.hover_bg, bb[0] - S(5), bb[1] - S(3),
+                  bb[2] + S(5), bb[3] + S(3))
+        cv.itemconfigure(self.hover_bg, state="normal")
+        cv.tag_lower(self.hover_bg, self.hover_text)
+        cv.tag_lower(self.hover_fill, self.hover_rect)
+
+    def _update_loupe(self, x, y) -> None:
+        if not self.magnifier_on:
+            return
+        cv = self.canvas
+        size = self.loupe_size
+        src = S(15)
+        img = self.image
+        x0 = max(0, min(img.width - src, x - src // 2))
+        y0 = max(0, min(img.height - src, y - src // 2))
+        try:
+            crop = img.crop((x0, y0, x0 + src, y0 + src)).resize((size, size), Image.NEAREST)
+        except Exception:
+            return
+        self._loupe_photo = ImageTk.PhotoImage(crop)
+
+        ox = x + S(30)
+        oy = y + S(30)
+        if ox + size > self.vw - S(12):
+            ox = x - size - S(30)
+        if oy + size > self.vh - S(12):
+            oy = y - size - S(30)
+        ox = max(S(8), min(ox, self.vw - size - S(8)))
+        oy = max(S(8), min(oy, self.vh - size - S(8)))
+
+        cv.coords(self.loupe[0], ox, oy, ox + size, oy + size)
+        cv.coords(self.loupe_img, ox, oy)
+        cv.itemconfigure(self.loupe_img, image=self._loupe_photo, state="normal")
+        mid = size // 2
+        cv.coords(self.loupe_v, ox + mid, oy, ox + mid, oy + size)
+        cv.coords(self.loupe_h, ox, oy + mid, ox + size, oy + mid)
+        cv.itemconfigure(self.loupe[0], state="normal")
+        cv.itemconfigure(self.loupe_v, state="normal")
+        cv.itemconfigure(self.loupe_h, state="normal")
+        cv.tag_lower(self.loupe[0], self.loupe_img)
+        cv.tag_raise(self.loupe_img, self.loupe[0])
+        cv.tag_raise(self.loupe_v, self.loupe_img)
+        cv.tag_raise(self.loupe_h, self.loupe_v)
+
+    def _on_press(self, e) -> None:
+        if not self._active:
+            return
+        self.start = (e.x, e.y)
+        self.dragging = True
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            USER32.SetCapture(hwnd)
+        except Exception:
+            pass
+        cv = self.canvas
+        cv.itemconfigure(self.ch_v, state="hidden")
+        cv.itemconfigure(self.ch_h, state="hidden")
+        for item in (self.hover_fill, self.hover_rect, self.hover_bg,
+                     self.hover_text):
+            cv.itemconfigure(item, state="hidden")
+        for item in (self.loupe[0], self.loupe_img, self.loupe_v, self.loupe_h):
+            cv.itemconfigure(item, state="hidden")
+        for item in (self.sel, self.sel_white):
+            cv.itemconfigure(item, state="normal")
+        cv.coords(self.sel, e.x, e.y, e.x, e.y)
+        cv.coords(self.sel_white, e.x, e.y, e.x, e.y)
+
+    def _on_drag(self, e) -> None:
+        if not self.start:
+            return
+        self._mx, self._my = e.x, e.y
+        self._schedule()
+
+    def _apply_drag(self, x, y) -> None:
+        x0, y0 = self.start
+        x1, y1 = min(x0, x), min(y0, y)
+        x2, y2 = max(x0, x), max(y0, y)
+        cv = self.canvas
+        self._show_clear(x1, y1, x2, y2)
+        cv.coords(self.sel, x1, y1, x2, y2)
+        cv.coords(self.sel_white, x1 - 1, y1 - 1, x2 + 1, y2 + 1)
+
+        W, H = self.vw, self.vh
+        if self._dim_mode:
+            return self._apply_drag_dim(x1, y1, x2, y2)
+        cv.coords(self.dims[0], 0, 0, W, y1)
+        cv.coords(self.dims[1], 0, y2, W, H)
+        cv.coords(self.dims[2], 0, y1, x1, y2)
+        cv.coords(self.dims[3], x2, y1, W, y2)
+
+        hs = S(4)
+        for item, (hx, hy) in zip(self.handles, ((x1, y1), (x2, y1), (x1, y2), (x2, y2))):
+            cv.coords(item, hx - hs, hy - hs, hx + hs, hy + hs)
+            cv.itemconfigure(item, state="normal")
+
+        label = f"{x2 - x1} × {y2 - y1}"
+        if label != self._badge_size:
+            self._badge_size = label
+            cv.itemconfigure(self.badge_text, text=label, anchor="nw")
+            cv.coords(self.badge_text, 0, 0)
+            bb = cv.bbox(self.badge_text)
+            if bb:
+                self._badge_dim = (bb[2] - bb[0], bb[3] - bb[1])
+        tw, th = self._badge_dim
+        padx, pady = S(10), S(6)
+        bx = min(max(S(8), x2 - tw - padx), max(S(8), W - tw - padx * 2 - S(8)))
+        by = y1 - th - pady * 2 - S(10)
+        if by < S(8):
+            by = y2 + S(10)
+        cv.coords(self.badge_text, bx + padx, by + pady)
+        cv.coords(self.badge, *_round_pts(bx, by, bx + tw + padx * 2,
+                                          by + th + pady * 2, S(7)))
+        for item in (self.badge, self.badge_text):
+            cv.itemconfigure(item, state="normal")
+        cv.tag_lower(self.badge, self.badge_text)
+
+    def _apply_drag_dim(self, x1, y1, x2, y2) -> None:
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            punch_hole(hwnd, self.vw, self.vh, (x1, y1, x2, y2))
+        except Exception:
+            pass
+        cv = self.canvas
+        hs = S(4)
+        for item, (hx, hy) in zip(self.handles, ((x1, y1), (x2, y1), (x1, y2), (x2, y2))):
+            cv.coords(item, hx - hs, hy - hs, hx + hs, hy + hs)
+            cv.itemconfigure(item, state="normal")
+        label = f"{x2 - x1} × {y2 - y1}"
+        if label != self._badge_size:
+            self._badge_size = label
+            cv.itemconfigure(self.badge_text, text=label, anchor="nw")
+            cv.coords(self.badge_text, 0, 0)
+            bb = cv.bbox(self.badge_text)
+            if bb:
+                self._badge_dim = (bb[2] - bb[0], bb[3] - bb[1])
+        tw, th = self._badge_dim
+        padx, pady = S(10), S(6)
+        bx = min(max(S(8), x2 - tw - padx), max(S(8), self.vw - tw - padx * 2 - S(8)))
+        by = y1 - th - pady * 2 - S(10)
+        if by < S(8):
+            by = y2 + S(10)
+        cv.coords(self.badge_text, bx + padx, by + pady)
+        cv.coords(self.badge, *_round_pts(bx, by, bx + tw + padx * 2,
+                                          by + th + pady * 2, S(7)))
+        for item in (self.badge, self.badge_text):
+            cv.itemconfigure(item, state="normal")
+        cv.tag_lower(self.badge, self.badge_text)
+
+    def _on_release(self, e) -> None:
+        if not self.start:
+            return
+        x0, y0 = self.start
+        x1, y1 = min(x0, e.x), min(y0, e.y)
+        x2, y2 = max(x0, e.x), max(y0, e.y)
+        if x2 - x1 < S(6) or y2 - y1 < S(6):
+            if self._hover_bbox:
+                bbox = self._hover_bbox
+                cb = self._on_done
+                self._hide_self()
+                if cb:
+                    cb(bbox)
+                return
+            self._cancel()
+            return
+        bbox = (max(0, x1), max(0, y1), min(self.vw, x2), min(self.vh, y2))
+        cb = self._on_done
+        self._hide_self()
+        if cb:
+            cb(bbox)
+
+    def _longshot(self) -> None:
+        """按当前拖拽选区 / 悬停窗口 / 整屏 三选一交给长截图流程。"""
+        if not self._active:
+            return
+        if self.dragging and self.start:
+            x0, y0 = self.start
+            x1, y1 = min(x0, self._mx), min(y0, self._my)
+            x2, y2 = max(x0, self._mx), max(y0, self._my)
+            bbox = (x1, y1, x2, y2) if x2 - x1 > S(20) and y2 - y1 > S(20) else None
+        else:
+            bbox = None
+        bbox = bbox or self._hover_bbox or (0, 0, self.vw, self.vh)
+        cb = getattr(self, "on_longshot", None)
+        self._hide_self()
+        if cb:
+            cb(bbox)
+
+    def _select_all(self, e) -> None:
+        cb = self._on_done
+        self._hide_self()
+        if cb:
+            cb((0, 0, self.vw, self.vh))
+
+    def _cancel(self) -> None:
+        cb = self._on_cancel
+        self._hide_self()
+        if cb:
+            cb()
+
+
+def _round_pts(x1, y1, x2, y2, r, steps=6):
+    r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = []
+    for cx, cy, a0 in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
+                       (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
+        for i in range(steps + 1):
+            a = math.radians(a0 + 90 * i / steps)
+            pts.extend([cx + r * math.cos(a), cy + r * math.sin(a)])
+    return pts
+
+
+INLINE_RE = re.compile(r"(\*\*.+?\*\*|`[^`\n]+`|(?<!\*)\*(?!\*)[^*\n]+\*(?!\*))")
+
+
+class MiniScroll(tk.Canvas):
+    """细滚动条，替代原生 Scrollbar，视觉更接近 Harness。"""
+
+    def __init__(self, master, command):
+        super().__init__(master, width=S(9), bg=C["window"], highlightthickness=0, bd=0)
+        self._command = command
+        self.first, self.last = 0.0, 1.0
+        self._drag = None
+        self.bind("<Configure>", lambda e: self._redraw())
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag", None))
+
+    def set(self, first, last):
+        self.first, self.last = float(first), float(last)
+        self._redraw()
+
+    def _span(self):
+        h = max(1, self.winfo_height())
+        top, bottom = self.first * h, self.last * h
+        min_h = S(26)
+        if bottom - top < min_h:
+            mid = (top + bottom) / 2
+            top, bottom = mid - min_h / 2, mid + min_h / 2
+        return max(2.0, min(top, h - min_h)), min(h - 2, bottom)
+
+    def _redraw(self):
+        self.delete("all")
+        if self.last - self.first >= 0.999:
+            return
+        t, b = self._span()
+        round_rect(self, S(2), t, S(7), b, S(2.5), fill="#dcdfe4", outline="", tags="thumb")
+
+    def _press(self, e):
+        if self.last - self.first >= 0.999:
+            return
+        t, b = self._span()
+        if t <= e.y <= b:
+            self._drag = (e.y, self.first)
+        else:
+            h = max(1, self.winfo_height())
+            self._command("moveto", max(0.0, min(1.0, e.y / h)))
+
+    def _move(self, e):
+        if not self._drag:
+            return
+        h = max(1, self.winfo_height())
+        self._command("moveto", max(0.0, min(1.0, self._drag[1] + (e.y - self._drag[0]) / h)))
+
+
+class CodeCard(tk.Canvas):
+    """圆角底的代码块：Canvas 画抗锯齿圆角背景，内嵌只读文本。"""
+
+    def __init__(self, master, code: str, width: int):
+        mono = tkfont.Font(family=FONT_MONO, size=F(14))
+        lh = max(1, mono.metrics("linespace"))
+        padx, pady = S(16), S(12)
+        avail = max(S(80), width - padx * 2)
+        rows = 0
+        for line in (code.split("\n") or [""]):
+            wpx = mono.measure(line) if line else 0
+            rows += max(1, -(-wpx // avail))
+        height = max(lh + pady * 2, rows * lh + pady * 2)
+
+        super().__init__(master, width=width, height=height, bg=C["window"],
+                         highlightthickness=0, bd=0)
+        self._bg_photo = rounded_photo(width, height, S(14), C["code_bg"], C["border"])
+        self.create_image(0, 0, image=self._bg_photo, anchor="nw")
+
+        self.body = tk.Text(
+            self, bg=C["code_bg"], fg="#1b1f24", bd=0, highlightthickness=0,
+            font=(FONT_MONO, F(14)), wrap="word", padx=0, pady=0, cursor="arrow",
+            selectbackground="#ccdaff", selectforeground=C["text"],
+        )
+        self.create_window(padx, pady, anchor="nw", window=self.body,
+                           width=width - padx * 2, height=height - pady * 2)
+        self.body.insert("1.0", code)
+        self.body.configure(state="disabled")
+        self.body.bind("<MouseWheel>", self._wheel)
+
+        self._code = code
+        self.btn_copy = PillButton(self, "", self._copy_code, bg=C["code_bg"],
+                                   hover=C["panel2"], fg=C["dim"], padx=0,
+                                   height=S(22), radius=S(11), min_width=S(22),
+                                   image=copy_icon(S(11)))
+        self.create_window(width - S(10), S(8), anchor="ne", window=self.btn_copy)
+
+    def _copy_code(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self._code)
+        try:
+            self.btn_copy.itemconfigure(self.btn_copy._bg_item,
+                                        image=self.btn_copy._img_hover)
+            self.after(900, lambda: self.btn_copy.itemconfigure(
+                self.btn_copy._bg_item, image=self.btn_copy._img))
+        except tk.TclError:
+            pass
+
+    def _wheel(self, event):
+        outer = getattr(self, "outer_text", None)
+        if outer is not None:
+            outer.yview_scroll(int(-event.delta / 120), "units")
+        return "break"
+
+
+class MarkdownView(tk.Frame):
+    def __init__(self, master, **kw):
+        super().__init__(master, bg=C["window"], **kw)
+        self.text = tk.Text(
+            self, bg=C["window"], fg=C["text"], bd=0, highlightthickness=0, height=6,
+            wrap="word", padx=S(28), pady=S(14), insertwidth=0,
+            font=(FONT_UI, F(16)), spacing1=S(4), spacing3=S(9),
+            selectbackground="#ccdaff", selectforeground=C["text"],
+            inactiveselectbackground="#dbe4ff",
+        )
+        self.sb = MiniScroll(self, self.text.yview)
+        self.sb.pack(side="right", fill="y", padx=(0, S(8)), pady=S(10))
+        self.text.pack(side="left", fill="both", expand=True)
+        self.text.configure(yscrollcommand=self.sb.set)
+        self.text.bind("<MouseWheel>", self._on_wheel)
+
+        self.use_cards = True
+        self._last_md = ""
+        self._has_cards = False
+        self._resize_job = None
+        self.text.bind("<Configure>", self._on_text_configure, add="+")
+
+        self._tags()
+        self.text.configure(state="disabled")
+
+    def _on_text_configure(self, _e=None) -> None:
+        if not self._has_cards:
+            return
+        if self._resize_job:
+            try:
+                self.after_cancel(self._resize_job)
+            except tk.TclError:
+                pass
+        self._resize_job = self.after(220, self._rerender)
+
+    def _rerender(self) -> None:
+        self._resize_job = None
+        self.render(self._last_md)
+
+    def _code_width(self) -> int:
+        w = self.text.winfo_width()
+        if w <= 10:
+            w = S(680)
+        return max(S(240), w - S(28) * 2 - S(26))
+
+    def _on_wheel(self, e):
+        self.text.yview_scroll(int(-e.delta / 120), "units")
+        return "break"
+
+    def _tags(self) -> None:
+        t = self.text
+        m = S(28)
+        t.tag_configure("h1", font=(FONT_UI, F(22), "bold"), foreground=C["text"],
+                        spacing1=S(14), spacing3=S(7), lmargin1=m - S(6), lmargin2=m - S(6))
+        t.tag_configure("h2", font=(FONT_UI, F(19), "bold"), foreground=C["text"],
+                        spacing1=S(12), spacing3=S(5), lmargin1=m - S(6), lmargin2=m - S(6))
+        t.tag_configure("h3", font=(FONT_UI, F(17), "bold"), foreground=C["text"],
+                        spacing1=S(9), spacing3=S(4), lmargin1=m - S(6), lmargin2=m - S(6))
+        t.tag_configure("bold", font=(FONT_UI, F(16), "bold"), foreground=C["text"])
+        t.tag_configure("italic", font=(FONT_UI, F(16), "italic"), foreground=C["dim"])
+        t.tag_configure("code", font=(FONT_MONO, F(14)), background=C["code_bg"],
+                        foreground="#1b1f24", lmargin1=m - S(6), lmargin2=m - S(6),
+                        rmargin=S(24), spacing1=S(3), spacing3=S(3))
+        t.tag_configure("inline_code", font=(FONT_MONO, F(14)), background=C["panel2"],
+                        foreground="#2f3540")
+        t.tag_configure("bullet", lmargin1=S(10), lmargin2=S(28), spacing1=S(1),
+                        wrap="char")
+        t.tag_configure("quote", foreground=C["dim"], lmargin1=m, lmargin2=m + S(6))
+        t.tag_configure("quote_mark", foreground=C["dimmer"])
+        t.tag_configure("hr", foreground=C["border"])
+        t.tag_configure("dim", foreground=C["dim"])
+        t.tag_configure("tblhead", font=(FONT_MONO, F(14), "bold"), foreground=C["text"],
+                        lmargin1=m - S(6), lmargin2=m - S(6), spacing1=S(8), spacing3=S(3))
+        t.tag_configure("tbl", font=(FONT_MONO, F(14)), foreground=C["text"],
+                        lmargin1=m - S(6), lmargin2=m - S(6), spacing3=S(2))
+        t.tag_configure("user", foreground=C["accent"], font=(FONT_UI, F(16), "bold"))
+
+    def _render_table(self, rows) -> None:
+        """把 markdown 表格渲染成对齐的等宽文本块。"""
+        cells = []
+        for r in rows:
+            if re.fullmatch(r"\|[\s:|-]+\|", r) or set(r) <= set("|-: "):
+                continue
+            parts = [c.strip() for c in r.strip().strip("|").split("|")]
+            cells.append(parts)
+        if not cells:
+            return
+        width = max(len(c) for c in cells)
+        for idx, parts in enumerate(cells):
+            parts = parts + [""] * (width - len(parts))
+            tag = "tblhead" if idx == 0 else "tbl"
+            self._inline("  │  ".join(parts), tag)
+            self.text.insert("end", "\n", tag)
+        self.text.insert("end", "\n")
+
+    def _inline(self, s: str, base: str = "") -> None:
+        pos = 0
+        for m in INLINE_RE.finditer(s):
+            if m.start() > pos:
+                self.text.insert("end", s[pos:m.start()], base)
+            tok = m.group(0)
+            if tok.startswith("**"):
+                self.text.insert("end", tok[2:-2], (base, "bold") if base else "bold")
+            elif tok.startswith("`"):
+                self.text.insert("end", tok[1:-1], (base, "inline_code") if base else "inline_code")
+            else:
+                self.text.insert("end", tok[1:-1], (base, "italic") if base else "italic")
+            pos = m.end()
+        if pos < len(s):
+            self.text.insert("end", s[pos:], base)
+
+    @staticmethod
+    def _tidy(md: str) -> str:
+        """规整列表：合并孤立序号行、吞掉列表间空行、接回孤立标点。"""
+        lines = md.replace("\r\n", "\n").split("\n")
+        merged = []
+        i = 0
+        while i < len(lines):
+            ln = lines[i].rstrip()
+            if re.fullmatch(r"\s*(\d+[.)]|[-*•+])\s*", ln) and i + 1 < len(lines):
+                nxt = lines[i + 1].strip()
+                if nxt:
+                    merged.append(ln.rstrip() + " " + nxt)
+                    i += 2
+                    continue
+            if re.fullmatch(r"[。，、；：！？.,;:）)]+", ln.strip()) and merged:
+                merged[-1] = merged[-1] + ln.strip()
+                i += 1
+                continue
+            merged.append(ln)
+            i += 1
+
+        out = []
+        for idx, ln in enumerate(merged):
+            if ln.strip():
+                out.append(ln)
+                continue
+            prev_item = bool(out and re.match(r"^\s*(\d+[.)]|[-*•+])\s+", out[-1]))
+            nxt = ""
+            for j in range(idx + 1, len(merged)):
+                if merged[j].strip():
+                    nxt = merged[j]
+                    break
+            next_item = bool(re.match(r"^\s*(\d+[.)]|[-*•+])\s+", nxt))
+            if prev_item and next_item:
+                continue
+            if out and not out[-1].strip():
+                continue          # 连续空行只留一个
+            out.append("")
+        return "\n".join(out)
+
+    def render(self, md: str) -> None:
+        md = self._tidy(md)
+        self._last_md = md
+        t = self.text
+        try:
+            y0 = t.yview()[0]
+            at_bottom = t.dlineinfo("end-1c") is not None or t.yview()[1] >= 0.999
+        except tk.TclError:
+            y0, at_bottom = 0.0, True
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        if md:
+            lines = md.split("\n")
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                if line.strip().startswith("```"):
+                    i += 1
+                    block = []
+                    while i < len(lines) and not lines[i].strip().startswith("```"):
+                        block.append(lines[i])
+                        i += 1
+                    i += 1
+                    code = "\n".join(block)
+                    if t.get("end-2c", "end-1c") != "\n":
+                        t.insert("end", "\n")
+                    card = None
+                    if self.use_cards and code.strip():
+                        try:
+                            card = CodeCard(t, code, self._code_width())
+                            card.outer_text = t
+                            self._has_cards = True
+                        except Exception:
+                            log(traceback.format_exc())
+                            card = None
+                    if card is not None:
+                        t.window_create("end", window=card)
+                    else:
+                        for b in block or [""]:
+                            t.insert("end", b + "\n", "code")
+                    t.insert("end", "\n")
+                    continue
+                s = line.rstrip()
+                # 有些模型把「1.」单独一行，接上下一行再渲染
+                if re.fullmatch(r"\s*([-*•]|\d+[.)])", s) and i + 1 < len(lines):
+                    s = s + " " + lines[i + 1].strip()
+                    i += 1
+                deco = s.strip().replace(" ", "")
+                if (len(deco) >= 6
+                        and set(deco) <= set("█■▉▊▋▌▍▎▏━═─▔▁▂▃▄▅▆▇=＿_#*~")
+                        and len(set(deco)) <= 3):
+                    # 模型偶尔用整排方块字符当分隔线，直接渲染会变成一条黑条
+                    t.insert("end", "─" * 40 + "\n", "hr")
+                    i += 1
+                    continue
+                if not s.strip():
+                    t.insert("end", "\n")
+                elif s.startswith("### "):
+                    t.insert("end", s[4:].strip() + "\n", "h3")
+                elif s.startswith("## "):
+                    t.insert("end", s[3:].strip() + "\n", "h2")
+                elif s.startswith("# "):
+                    t.insert("end", s[2:].strip() + "\n", "h1")
+                elif s.lstrip().startswith("|") and s.count("|") >= 2:
+                    rows = []
+                    while i < len(lines) and lines[i].lstrip().startswith("|"):
+                        rows.append(lines[i].strip())
+                        i += 1
+                    self._render_table(rows)
+                    continue
+                elif s.startswith("> "):
+                    t.insert("end", "▎ ", "quote_mark")
+                    self._inline(s[2:], "quote")
+                    t.insert("end", "\n")
+                elif s.strip() in ("---", "***", "___"):
+                    t.insert("end", "─" * 40 + "\n", "hr")
+                elif re.match(r"^\s*([-*•]|\d+[.)])\s+", s):
+                    m = re.match(r"^(\s*)([-*•]|\d+[.)])\s+(.*)$", s)
+                    indent = "  " * (len(m.group(1)) // 2)
+                    mark = m.group(2)
+                    bullet = "• " if not mark[0].isdigit() else mark + " "
+                    t.insert("end", indent + bullet, "bullet")
+                    self._inline(m.group(3), "bullet")
+                    t.insert("end", "\n")
+                else:
+                    self._inline(s)
+                    t.insert("end", "\n")
+                i += 1
+        t.configure(state="disabled")
+        if at_bottom:
+            t.see("end")
+        else:
+            t.yview_moveto(y0)
+        try:
+            self.sb.set(*t.yview())
+        except tk.TclError:
+            pass
+
+
+def round_rect(cv, x1, y1, x2, y2, r, **kw):
+    """精确圆角矩形：按角度采样四个角，r 等于边长一半时就是正圆。"""
+    r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    steps = 8
+    pts = []
+    for cx, cy, a0 in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
+                       (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
+        for i in range(steps + 1):
+            a = math.radians(a0 + 90 * i / steps)
+            pts.extend([cx + r * math.cos(a), cy + r * math.sin(a)])
+    return cv.create_polygon(pts, smooth=False, **kw)
+
+
+def set_rounded_region(win, radius: int = 14) -> None:
+    """把无边框窗口裁成圆角（Windows 原生 SetWindowRgn）。"""
+    try:
+        win.update_idletasks()
+        w, h = win.winfo_width(), win.winfo_height()
+        hwnd = win.winfo_id()
+        for target in (USER32.GetParent(hwnd) or hwnd, hwnd):
+            rgn = GDI32.CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius)
+            if rgn:
+                USER32.SetWindowRgn(target, rgn, True)
+    except Exception:
+        log("圆角裁剪失败：\n" + traceback.format_exc())
+
+
+_PHOTO_CACHE: dict = {}
+
+
+_FONT_CACHE: dict = {}
+
+
+def tk_font(font):
+    """缓存 tkfont.Font 实例（每次新建 Font 都要和 Tk 通信，很贵）。"""
+    key = tuple(font) if isinstance(font, (tuple, list)) else str(font)
+    hit = _FONT_CACHE.get(key)
+    if hit is None:
+        try:
+            hit = tkfont.Font(font=font)
+        except tk.TclError:
+            return tkfont.Font(font=font)
+        _FONT_CACHE[key] = hit
+    return hit
+
+
+def rounded_photo(w: int, h: int, r: int, fill: str, outline: str | None = None) -> "ImageTk.PhotoImage":
+    """用 4x 超采样渲染圆角矩形，得到抗锯齿边缘（Tk 的 canvas 多边形没有抗锯齿）。"""
+    key = ("rr", w, h, r, fill, outline)
+    hit = _PHOTO_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    img = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    inset = ss // 2
+    d.rounded_rectangle((inset, inset, w * ss - inset - 1, h * ss - inset - 1),
+                        radius=r * ss, fill=fill, outline=outline,
+                        width=ss if outline else 0)
+    img = img.resize((w, h), Image.LANCZOS)
+    photo = ImageTk.PhotoImage(img)
+    _PHOTO_CACHE[key] = photo
+    return photo
+
+
+def send_photo(size: int, fill: str) -> "ImageTk.PhotoImage":
+    """圆形发送按钮：抗锯齿圆 + 按比例绘制的箭头。"""
+    key = ("send", size, fill)
+    hit = _PHOTO_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    d = size * ss
+    img = Image.new("RGBA", (d, d), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(img)
+    dr.ellipse((0, 0, d - 1, d - 1), fill=fill)
+
+    cx = cy = d / 2
+    half = d * 0.175          # 箭杆半长
+    stroke = max(2, int(round(d * 0.055)))
+    r = stroke / 2
+    head_dx = d * 0.125       # 箭头半宽
+    head_dy = d * 0.115       # 箭头高度
+    top = cy - half
+
+    def dot(x, y):
+        dr.ellipse((x - r, y - r, x + r, y + r), fill="#ffffff")
+
+    dr.line((cx, top, cx, cy + half), fill="#ffffff", width=stroke)
+    dot(cx, top)
+    dot(cx, cy + half)
+    for sx in (-1, 1):
+        x2, y2 = cx + sx * head_dx, top + head_dy
+        dr.line((cx, top, x2, y2), fill="#ffffff", width=stroke)
+        dot(x2, y2)
+
+    img = img.resize((size, size), Image.LANCZOS)
+    photo = ImageTk.PhotoImage(img)
+    _PHOTO_CACHE[key] = photo
+    return photo
+
+
+_ICON_CACHE = {}
+
+
+def copy_icon(size: int, color: str | None = None) -> Image.Image:
+    """Harness 同款复制图标：两个错开的圆角方块，后面的被前面的挡住。"""
+    color = color or C["dim"]
+    key = ("copy", size, color)
+    hit = _ICON_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    S = size * ss
+    stroke = max(2, int(S * 0.085))
+    radius = int(S * 0.16)
+    inset = S * 0.10
+    gap = S * 0.20
+    front = (inset, inset + gap, inset + S - gap - inset * 2, S - inset)
+    back = (inset + gap, inset, S - inset, S - inset - gap)
+
+    back_img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(back_img).rounded_rectangle(back, radius=radius,
+                                               outline=color, width=stroke)
+    cover = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(cover).rounded_rectangle(front, radius=radius, fill=255)
+    alpha = ImageChops.subtract(back_img.getchannel("A"), cover)
+    back_img.putalpha(alpha)
+
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    img.alpha_composite(back_img)
+    ImageDraw.Draw(img).rounded_rectangle(front, radius=radius,
+                                          outline=color, width=stroke)
+    img = img.resize((size, size), Image.LANCZOS)
+    _ICON_CACHE[key] = img
+    return img
+
+
+def arrow_geometry(p1, p2, width: float):
+    """返回 (杆起点, 杆终点, 尖端, 左翼, 右翼)。"""
+    x1, y1 = float(p1[0]), float(p1[1])
+    x2, y2 = float(p2[0]), float(p2[1])
+    dx, dy = x2 - x1, y2 - y1
+    length = (dx * dx + dy * dy) ** 0.5
+    if length < 1:
+        return None
+    ux, uy = dx / length, dy / length
+    head = max(width * 4.2, 12.0)
+    head = min(head, length * 0.55)
+    half = 0.42
+    bx, by = x2 - ux * head, y2 - uy * head
+    nx, ny = -uy, ux
+    return ((x1, y1), (bx, by), (x2, y2),
+            (bx + nx * head * half, by + ny * head * half),
+            (bx - nx * head * half, by - ny * head * half))
+
+
+def draw_arrow_aa(base: Image.Image, p1, p2, color: str = "#ff3b30",
+                  width: int = 3, ss: int = 4) -> Image.Image:
+    """在图上画一支抗锯齿箭头：杆用圆头线、头用实心三角，超采样后缩放。"""
+    try:
+        geo = arrow_geometry(p1, p2, width)
+        if geo is None:
+            return base
+        start_p, shaft_end, tip, left, right = geo
+        layer = Image.new("RGBA", (base.width * ss, base.height * ss), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        wpx = max(1, int(round(width * ss)))
+        d.line([(start_p[0] * ss, start_p[1] * ss),
+                (shaft_end[0] * ss, shaft_end[1] * ss)],
+               fill=color, width=wpx, joint="curve")
+        d.ellipse((start_p[0] * ss - wpx / 2, start_p[1] * ss - wpx / 2,
+                   start_p[0] * ss + wpx / 2, start_p[1] * ss + wpx / 2), fill=color)
+        d.polygon([(tip[0] * ss, tip[1] * ss), (left[0] * ss, left[1] * ss),
+                   (right[0] * ss, right[1] * ss)], fill=color)
+        layer = layer.resize(base.size, Image.LANCZOS)
+        out = base.convert("RGBA")
+        out.alpha_composite(layer)
+        return out.convert("RGB")
+    except Exception:
+        log("箭头绘制失败：\n" + traceback.format_exc())
+        return base
+
+
+def pencil_image(size: int, color: str) -> Image.Image:
+    """统一的手绘风画笔图标：45° 笔身 + 笔尖 + 木质分界线。"""
+    ss = 4
+    S = size * ss
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    w = max(2, int(round(S * 0.075)))
+    ux, uy = 0.7071, -0.7071          # 笔身方向（右上）
+    px, py = 0.7071, 0.7071           # 垂直方向
+    tip = (S * 0.14, S * 0.86)
+    hw = S * 0.088
+    L0, L1 = S * 0.24, S * 0.96
+
+    def at(t, s=0.0):
+        return (tip[0] + ux * t + px * s, tip[1] + uy * t + py * s)
+
+    nib_l, nib_r = at(L0, hw), at(L0, -hw)
+    top_l, top_r = at(L1, hw), at(L1, -hw)
+    d.line([nib_l, top_l], fill=color, width=w)
+    d.line([nib_r, top_r], fill=color, width=w)
+    d.line([top_l, top_r], fill=color, width=w)
+    d.line([nib_l, nib_r], fill=color, width=w)
+    d.polygon([tip, nib_l, nib_r], fill=color)
+    return img.resize((size, size), Image.LANCZOS)
+
+
+def window_glyph(kind: str, size: int, color: str | None = None) -> Image.Image:
+    """标题栏用的最小化 / 最大化 / 关闭图标，统一光学尺寸与线宽。"""
+    color = color or C["dim"]
+    key = ("wglyph", kind, size, color)
+    hit = _ICON_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    S = size * ss
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    width = max(2, int(round(S * 0.085)))
+    pad = S * 0.17
+    if kind == "close":
+        d.line((pad, pad, S - pad, S - pad), fill=color, width=width)
+        d.line((pad, S - pad, S - pad, pad), fill=color, width=width)
+    elif kind == "max":
+        d.rounded_rectangle((pad, pad, S - pad - 1, S - pad - 1),
+                            radius=S * 0.14, outline=color, width=width)
+    elif kind == "pencil":
+        return pencil_image(size, color)
+    elif kind == "gear":
+        c = S / 2
+        r_out, r_in = S * 0.34, S * 0.17
+        for k in range(8):
+            a = math.radians(k * 45)
+            d.line((c + r_out * 0.72 * math.cos(a), c + r_out * 0.72 * math.sin(a),
+                    c + r_out * 1.02 * math.cos(a), c + r_out * 1.02 * math.sin(a)),
+                   fill=color, width=max(2, int(S * 0.10)))
+        d.ellipse((c - r_out, c - r_out, c + r_out, c + r_out),
+                  outline=color, width=max(2, int(S * 0.085)))
+        d.ellipse((c - r_in, c - r_in, c + r_in, c + r_in),
+                  outline=color, width=max(2, int(S * 0.075)))
+    elif kind == "stop":
+        pad = S * 0.26
+        d.rounded_rectangle((pad, pad, S - pad, S - pad), radius=S * 0.10,
+                            fill=color)
+    elif kind == "history":
+        w2 = max(2, int(S * 0.075))
+        c = S / 2
+        r = S * 0.33
+        d.ellipse((c - r, c - r, c + r, c + r), outline=color, width=w2)
+        d.line((c, c - r * 0.55, c, c), fill=color, width=w2)
+        d.line((c, c, c + r * 0.55, c + r * 0.25), fill=color, width=w2)
+    elif kind == "longshot":
+        w2 = max(2, int(S * 0.075))
+        d.rounded_rectangle((S * 0.17, S * 0.08, S * 0.83, S * 0.55),
+                            radius=S * 0.10, outline=color, width=w2)
+        d.line((S * 0.31, S * 0.22, S * 0.69, S * 0.22), fill=color, width=max(2, int(w2 * 0.8)))
+        d.line((S * 0.31, S * 0.35, S * 0.58, S * 0.35), fill=color, width=max(2, int(w2 * 0.8)))
+        d.line((S * 0.50, S * 0.63, S * 0.50, S * 0.93), fill=color, width=w2)
+        d.line((S * 0.36, S * 0.80, S * 0.50, S * 0.93), fill=color, width=w2)
+        d.line((S * 0.64, S * 0.80, S * 0.50, S * 0.93), fill=color, width=w2)
+    elif kind == "plus":
+        arm = S * 0.30
+        c = S / 2
+        d.line((c - arm, c, c + arm, c), fill=color, width=width)
+        d.line((c, c - arm, c, c + arm), fill=color, width=width)
+    elif kind == "restore":
+        off = S * 0.10
+        d.rounded_rectangle((pad + off, pad, S - pad - 1, S - pad - 1 - off),
+                            radius=S * 0.12, outline=color, width=width)
+        d.rounded_rectangle((pad, pad + off, S - pad - 1 - off, S - pad - 1),
+                            radius=S * 0.12, outline=color, width=width)
+    else:
+        y = S / 2
+        d.line((pad, y, S - pad, y), fill=color, width=width)
+    img = img.resize((size, size), Image.LANCZOS)
+    _ICON_CACHE[key] = img
+    return img
+
+
+def refresh_icon(size: int, color: str | None = None) -> Image.Image:
+    """按给定 SVG 绘制的刷新箭头：缺口圆环 + 右上角的 L 形箭头。"""
+    color = color or C["dim"]
+    key = ("refresh", size, color)
+    hit = _ICON_CACHE.get(key)
+    if hit is not None:
+        return hit
+    import math
+    ss = 4
+    S = size * ss
+    k = S / 48.0
+    width = max(2, int(round(4 * k)))
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    # 圆环：从 45° 顺时针画到 339°，缺口留在右侧
+    d.arc((6 * k, 6 * k, 42 * k, 42 * k), start=45, end=339, fill=color, width=width)
+
+    def cap(px: float, py: float) -> None:
+        d.ellipse((px - width / 2, py - width / 2, px + width / 2, py + width / 2),
+                  fill=color)
+
+    r_eff = 18 * k - width / 2          # PIL 的 arc 描边是向内画的
+    for deg in (45, 339):
+        th = math.radians(deg)
+        cap(24 * k + r_eff * math.cos(th), 24 * k + r_eff * math.sin(th))
+
+    # 箭头：M42 8 V17 H33
+    d.line([(42 * k, 8 * k), (42 * k, 17 * k), (33 * k, 17 * k)],
+           fill=color, width=width, joint="curve")
+    cap(42 * k, 8 * k)
+    cap(33 * k, 17 * k)
+
+    img = img.resize((size, size), Image.LANCZOS)
+    _ICON_CACHE[key] = img
+    return img
+
+
+class PillButton(tk.Canvas):
+    """Harness 风格的小圆角按钮：背景是抗锯齿位图，文字用 Tk 原生字形。"""
+
+    def __init__(self, master, text, command, *, bg="#ffffff", hover="#f1f3f5",
+                 fg="#61666b", hover_fg=None, font=None, padx=10, height=28,
+                 radius=11, min_width=0, bold=False, icon="", image=None,
+                 outline=None):
+        font = font or (FONT_UI, -12, "bold" if bold else "normal")
+        f = tk_font(font)
+        width = max(min_width, f.measure(text) + padx * 2) if text else min_width
+        try:
+            canvas_bg = master.cget("bg")
+        except tk.TclError:
+            canvas_bg = C["window"]
+        super().__init__(master, width=width, height=height, bg=canvas_bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._bg, self._hover, self._fg = bg, hover, fg
+        self._outline = outline
+        self._hover_fg = hover_fg or fg
+        self._bw, self._bh, self._br = width, height, radius
+        self._img = rounded_photo(width, height, radius, bg, outline)
+        self._img_hover = rounded_photo(width, height, radius, hover, outline)
+        self._bg_item = self.create_image(0, 0, image=self._img, anchor="nw")
+        self._is_icon = image is not None
+        if image is not None:
+            self._photo = ImageTk.PhotoImage(image)
+            self._text = self.create_image(width / 2, height / 2,
+                                           image=self._photo)
+        else:
+            self._text = self.create_text(width / 2, height / 2, text=text,
+                                          fill=fg, font=font)
+            # 用文字墨迹的包围盒做光学居中（不同字体的行高上下留白不对称）
+            try:
+                bb = self.bbox(self._text)
+                if bb:
+                    cx = (bb[0] + bb[2]) / 2.0
+                    cy = (bb[1] + bb[3]) / 2.0
+                    self.move(self._text, width / 2.0 - cx,
+                              height / 2.0 - cy - S(1))
+            except tk.TclError:
+                pass
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", lambda e: command())
+
+    def set_style(self, bg: str | None = None, fg: str | None = None,
+                  hover: str | None = None, outline: str | None = None) -> None:
+        """运行中换配色（描边/底色/文字），用于状态切换。"""
+        self._bg = bg or self._bg
+        self._hover = hover or self._hover
+        self._outline = outline
+        self._fg = fg or self._fg
+        try:
+            self._img = rounded_photo(self._bw, self._bh, self._br, self._bg,
+                                      self._outline)
+            self._img_hover = rounded_photo(self._bw, self._bh, self._br,
+                                            self._hover, self._outline)
+            self.itemconfigure(self._bg_item, image=self._img)
+            if not self._is_icon:
+                self.itemconfigure(self._text, fill=self._fg)
+        except tk.TclError:
+            pass
+
+    def _on_enter(self, _e):
+        self.itemconfigure(self._bg_item, image=self._img_hover)
+        if self._is_icon:
+            return
+        self.itemconfigure(self._text, fill=self._hover_fg)
+
+    def _on_leave(self, _e):
+        self.itemconfigure(self._bg_item, image=self._img)
+        if self._is_icon:
+            return
+        self.itemconfigure(self._text, fill=self._fg)
+
+    def set_active(self, active: bool) -> None:
+        self._fg = C["accent"] if active else C["secondary"]
+        self.itemconfigure(self._text, fill=self._fg)
+
+
+class ToggleSwitch(tk.Canvas):
+    """iOS 风格的滑动开关：胶囊轨道 + 白色圆钮，点击切换并带滑动动画。"""
+
+    def __init__(self, master, value: bool = False, command=None):
+        self._sw, self._sh = S(44), S(24)
+        try:
+            parent_bg = master.cget("bg")
+        except tk.TclError:
+            parent_bg = C["window"]
+        super().__init__(master, width=self._sw, height=self._sh, bg=parent_bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._on = bool(value)
+        self._pos = 1.0 if self._on else 0.0
+        self._cmd = command
+        r = self._sh // 2
+        self._track_on = rounded_photo(self._sw, self._sh, r, C["accent"])
+        self._track_off = rounded_photo(self._sw, self._sh, r, "#d7dbe0")
+        self._track = self.create_image(0, 0, anchor="nw",
+                                        image=self._track_on if self._on
+                                        else self._track_off)
+        d = self._sh - S(4)
+        knob = Image.new("RGBA", (d * 4, d * 4), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(knob)
+        dr.ellipse((0, 0, d * 4 - 1, d * 4 - 1), fill=(255, 255, 255, 255))
+        self._knob_photo = ImageTk.PhotoImage(knob.resize((d, d), Image.LANCZOS))
+        self._d = d
+        self._knob = self.create_image(self._knob_x(), S(2), anchor="nw",
+                                       image=self._knob_photo)
+        self.bind("<Button-1>", self._click)
+
+    def _knob_x(self) -> int:
+        span = self._sw - self._d - S(4)
+        return int(S(2) + span * self._pos)
+
+    def set(self, value: bool, animate: bool = True) -> None:
+        target = 1.0 if value else 0.0
+        if target == self._pos and value == self._on:
+            return
+        self._on = bool(value)
+        try:
+            self.itemconfigure(self._track, image=self._track_on if value
+                               else self._track_off)
+        except tk.TclError:
+            return
+        if not animate:
+            self._pos = target
+            self.coords(self._knob, self._knob_x(), S(2))
+            return
+        self._animate(target)
+
+    def _animate(self, target: float, step: int = 0) -> None:
+        steps = 6
+        if not alive(self):
+            return
+        self._pos += (target - self._pos) * 0.45
+        try:
+            self.coords(self._knob, self._knob_x(), S(2))
+        except tk.TclError:
+            return
+        if step < steps and abs(target - self._pos) > 0.01:
+            self.after(16, lambda: self._animate(target, step + 1))
+        else:
+            self._pos = target
+            self.coords(self._knob, self._knob_x(), S(2))
+
+    def _click(self, _e=None) -> None:
+        self.set(not self._on)
+        if self._cmd:
+            self._cmd()
+
+
+class SendButton(tk.Canvas):
+    """圆形发送键，位图渲染避免锯齿。"""
+
+    def __init__(self, master, command, size=42):
+        try:
+            canvas_bg = master.cget("bg")
+        except tk.TclError:
+            canvas_bg = C["window"]
+        super().__init__(master, width=size, height=size, bg=canvas_bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._normal = send_photo(size, C["accent"])
+        self._hover = send_photo(size, C["accent_hover"])
+        self._item = self.create_image(0, 0, image=self._normal, anchor="nw")
+        self.bind("<Enter>", lambda e: self.itemconfigure(self._item, image=self._hover))
+        self.bind("<Leave>", lambda e: self.itemconfigure(self._item, image=self._normal))
+        self.bind("<Button-1>", lambda e: command())
+
+
+def force_foreground(win) -> None:
+    """把无边框/后台窗口真正切到前台，规避 SetForegroundWindow 的限制。"""
+    try:
+        hwnd = win.winfo_id()
+        parent = USER32.GetParent(hwnd) or hwnd
+        fg = USER32.GetForegroundWindow()
+        if fg == parent:
+            return
+        cur = KERNEL32.GetCurrentThreadId()
+        tgt = USER32.GetWindowThreadProcessId(fg, None) if fg else 0
+        attached = False
+        if tgt and tgt != cur:
+            attached = bool(USER32.AttachThreadInput(cur, tgt, True))
+        USER32.BringWindowToTop(parent)
+        USER32.SetForegroundWindow(parent)
+        USER32.SetFocus(parent)
+        if attached:
+            USER32.AttachThreadInput(cur, tgt, False)
+    except Exception:
+        log("前台化失败：\n" + traceback.format_exc())
+
+
+def colorref(hexrgb: str) -> int:
+    r = int(hexrgb[1:3], 16)
+    g = int(hexrgb[3:5], 16)
+    b = int(hexrgb[5:7], 16)
+    return r | (g << 8) | (b << 16)
+
+
+def set_native_chrome(win) -> None:
+    """把 Windows 原生标题栏染成 Harness 的白底浅线样式。"""
+    try:
+        win.update_idletasks()
+        hwnd = win.winfo_id()
+        parent = USER32.GetParent(hwnd) or hwnd
+        # 只染标题栏文字与背景
+        for attr, color in ((35, C["window"]), (36, C["text"])):
+            val = ctypes.c_int(colorref(color))
+            DWM.DwmSetWindowAttribute(parent, attr, ctypes.byref(val), 4)
+        # 34 = 边框颜色；染成纯白，让那圈"幽灵边框"和白底融为一体
+        none = ctypes.c_int(colorref(C["window"]))
+        DWM.DwmSetWindowAttribute(parent, 34, ctypes.byref(none), 4)
+        corner = ctypes.c_int(2)  # DWMWCP_ROUND
+        DWM.DwmSetWindowAttribute(parent, 33, ctypes.byref(corner), 4)
+        # 系统主题跟随浅色
+        dark = ctypes.c_int(0)
+        DWM.DwmSetWindowAttribute(parent, 20, ctypes.byref(dark), 4)
+    except Exception:
+        log("原生标题栏样式设置失败：\n" + traceback.format_exc())
+
+
+def make_app_icon(size: int = 64) -> Image.Image:
+    """优先用 icon.png（灯泡+放大镜），缺失时退回内置绘制的图标。"""
+    try:
+        path = RES_DIR / "icon.png"
+        if path.exists():
+            return Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+    except Exception:
+        log("读取 icon.png 失败：\n" + traceback.format_exc())
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((1, 1, size - 2, size - 2), radius=size // 4, fill=C["accent"])
+    inset = size // 4
+    d.rectangle((inset, inset, size - inset, size - inset), outline="white",
+                width=max(2, size // 18))
+    d.ellipse((size // 2 - size // 12, size // 2 - size // 12,
+               size // 2 + size // 12, size // 2 + size // 12), fill="white")
+    return img
+
+
+try:
+    from ctypes import wintypes as _wt
+    USER32.GetDC.argtypes = [_wt.HWND]
+    USER32.GetDC.restype = _wt.HDC
+    USER32.ReleaseDC.argtypes = [_wt.HWND, _wt.HDC]
+    USER32.CreateWindowExW.argtypes = [
+        _wt.DWORD, _wt.LPCWSTR, _wt.LPCWSTR, _wt.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        _wt.HWND, _wt.HMENU, _wt.HINSTANCE, _wt.LPVOID]
+    USER32.CreateWindowExW.restype = _wt.HWND
+    USER32.SetWindowPos.argtypes = [_wt.HWND, _wt.HWND, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, _wt.UINT]
+    USER32.ShowWindow.argtypes = [_wt.HWND, ctypes.c_int]
+    USER32.DestroyWindow.argtypes = [_wt.HWND]
+    USER32.UpdateLayeredWindow.argtypes = [
+        _wt.HWND, _wt.HDC, ctypes.POINTER(_wt.POINT),
+        ctypes.POINTER(_wt.SIZE), _wt.HDC, ctypes.POINTER(_wt.POINT),
+        _wt.DWORD, ctypes.POINTER(ctypes.c_ulong), _wt.DWORD]
+    USER32.UpdateLayeredWindow.restype = _wt.BOOL
+    GDI32.CreateCompatibleDC.argtypes = [_wt.HDC]
+    GDI32.CreateCompatibleDC.restype = _wt.HDC
+    GDI32.CreateDIBSection.argtypes = [_wt.HDC, ctypes.c_void_p, _wt.UINT,
+                                       ctypes.POINTER(ctypes.c_void_p),
+                                       _wt.HANDLE, _wt.DWORD]
+    GDI32.CreateDIBSection.restype = _wt.HBITMAP
+    GDI32.SelectObject.argtypes = [_wt.HDC, _wt.HGDIOBJ]
+    GDI32.SelectObject.restype = _wt.HGDIOBJ
+    GDI32.DeleteObject.argtypes = [_wt.HGDIOBJ]
+    GDI32.DeleteDC.argtypes = [_wt.HDC]
+except Exception:
+    log("投影 API 声明失败：\n" + traceback.format_exc())
+
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+WS_POPUP = 0x80000000
+ULW_ALPHA = 0x00000002
+AC_SRC_OVER, AC_SRC_ALPHA = 0x00, 0x01
+
+
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD)]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", _BITMAPINFOHEADER),
+                ("bmiColors", wintypes.DWORD * 3)]
+
+
+try:
+    USER32.UpdateLayeredWindow.argtypes = [
+        wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT),
+        ctypes.POINTER(wintypes.SIZE), wintypes.HDC, ctypes.POINTER(wintypes.POINT),
+        wintypes.DWORD, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD]
+    USER32.UpdateLayeredWindow.restype = wintypes.BOOL
+except Exception:
+    log("投影 API 重声明失败：\n" + traceback.format_exc())
+
+
+class LayeredShadow:
+    """独立的分层窗口画“四面对称”的投影，主窗口关掉 DWM 投影后使用。"""
+
+    def __init__(self, radius: int = 12, spread: int = 22, alpha: int = 90):
+        self.spread = spread
+        self.radius = radius
+        self.alpha = alpha
+        self.hwnd = None
+        self._size = (0, 0)
+        self._owner = None
+        try:
+            ex = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
+                  | WS_EX_NOACTIVATE)
+            self.hwnd = USER32.CreateWindowExW(
+                ex, "Static", "", WS_POPUP, 0, 0, 10, 10, None, None, None, None)
+            if self.hwnd:
+                USER32.ShowWindow(self.hwnd, 8)   # SW_SHOWNA
+        except Exception:
+            log("创建投影窗口失败：\n" + traceback.format_exc())
+            self.hwnd = None
+
+    def _build(self, w: int, h: int):
+        m = self.spread
+        W, H = w + m * 2, h + m * 2
+        mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((m, m, m + w, m + h),
+                                               radius=self.radius, fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(m * 0.55))
+        return mask
+
+    def sync(self, owner_hwnd: int, x: int, y: int, w: int, h: int) -> None:
+        if not self.hwnd or w < 8 or h < 8:
+            return
+        try:
+            self._owner = owner_hwnd
+            m = self.spread
+            W, H = w + m * 2, h + m * 2
+            if (w, h) != self._size:
+                mask = self._build(w, h)
+                a = mask.point(lambda v: v * self.alpha // 255)
+                data = bytearray(W * H * 4)
+                # 预乘 alpha 的纯黑：BGR 全 0，A 为阴影强度
+                data[3::4] = bytes(a.tobytes())
+                bmi = _BITMAPINFO()
+                bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+                bmi.bmiHeader.biWidth = W
+                bmi.bmiHeader.biHeight = -H
+                bmi.bmiHeader.biPlanes = 1
+                bmi.bmiHeader.biBitCount = 32
+                bmi.bmiHeader.biCompression = 0
+                screen = USER32.GetDC(None)
+                mem = GDI32.CreateCompatibleDC(screen)
+                bits = ctypes.c_void_p()
+                bmp = GDI32.CreateDIBSection(mem, ctypes.byref(bmi), 0,
+                                             ctypes.byref(bits), None, 0)
+                ctypes.memmove(bits, bytes(data), len(data))
+                GDI32.SelectObject(mem, bmp)
+                src = wintypes.POINT(0, 0)
+                dst = wintypes.POINT(x - m, y - m)
+                size = wintypes.SIZE(W, H)
+                blend = _BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
+                USER32.UpdateLayeredWindow(
+                    self.hwnd, screen, ctypes.byref(dst), ctypes.byref(size),
+                    mem, ctypes.byref(src), 0, ctypes.byref(blend), ULW_ALPHA)
+                GDI32.DeleteObject(bmp)
+                GDI32.DeleteDC(mem)
+                USER32.ReleaseDC(None, screen)
+                self._size = (w, h)
+            # 位置与层级：紧贴在主窗口下面
+            SWP_NOSIZE, SWP_NOMOVE = 0x0001, 0x0002
+            SWP_NOACTIVATE, SWP_NOSENDCHANGING = 0x0010, 0x0400
+            USER32.SetWindowPos(self.hwnd, owner_hwnd, x - m, y - m, 0, 0,
+                                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING)
+            if (w, h) != self._size:
+                pass
+        except Exception:
+            log("更新投影失败：\n" + traceback.format_exc())
+
+    def destroy(self) -> None:
+        try:
+            if self.hwnd:
+                USER32.DestroyWindow(self.hwnd)
+        except Exception:
+            pass
+        self.hwnd = None
+
+
+def enable_custom_shadow(win, radius: int = 12, spread: int = 22, alpha: int = 90):
+    """给无边框窗口挂一层对称投影，并关掉 DWM 自带的方向性投影。"""
+    if getattr(win, "_shadow", None) is not None:
+        try:
+            win._shadow.sync(USER32.GetParent(win.winfo_id()) or win.winfo_id(),
+                             win.winfo_rootx(), win.winfo_rooty(),
+                             win.winfo_width(), win.winfo_height())
+        except Exception:
+            pass
+        return win._shadow
+    try:
+        hwnd = USER32.GetParent(win.winfo_id()) or win.winfo_id()
+        policy = ctypes.c_int(1)          # DWMNCRP_DISABLED
+        DWM.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), 4)
+        shadow = LayeredShadow(radius=radius, spread=spread, alpha=alpha)
+        if not shadow.hwnd:
+            return None
+        win._shadow = shadow
+        hwnd_ref = hwnd
+
+        def update(_e=None):
+            if not alive(win):
+                return
+            try:
+                shadow.sync(hwnd_ref, win.winfo_rootx(), win.winfo_rooty(),
+                            win.winfo_width(), win.winfo_height())
+            except tk.TclError:
+                pass
+
+        win.bind("<Configure>", update, add="+")
+        win.bind("<Destroy>", lambda e: shadow.destroy() if e.widget is win else None,
+                 add="+")
+        win.after(40, update)
+        win.after(300, update)
+        return shadow
+    except Exception:
+        log("启用自绘投影失败：\n" + traceback.format_exc())
+        return None
+
+
+def apply_popup_chrome(win) -> None:
+    """圆角 + 系统投影，用于提问条、划词工具条这类无边框小窗。"""
+    try:
+        hwnd = USER32.GetParent(win.winfo_id()) or win.winfo_id()
+        corner = ctypes.c_int(2)              # DWMWCP_ROUND
+        DWM.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), 4)
+        dark = ctypes.c_int(0)
+        DWM.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
+        border = ctypes.c_int(colorref(C["window"]))
+        DWM.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), 4)
+        GCL_STYLE, CS_DROPSHADOW = -26, 0x00020000
+        style = USER32.GetClassLongW(hwnd, GCL_STYLE)
+        if not style & CS_DROPSHADOW:
+            USER32.SetClassLongW(hwnd, GCL_STYLE, style | CS_DROPSHADOW)
+    except Exception:
+        log("弹窗圆角设置失败：\n" + traceback.format_exc())
+
+
+_OPEN_MENU = None
+
+
+def close_menu() -> None:
+    global _OPEN_MENU
+    try:
+        if _OPEN_MENU is not None and _OPEN_MENU.winfo_exists():
+            _OPEN_MENU.destroy()
+    except Exception:
+        pass
+    _OPEN_MENU = None
+
+
+def popup_menu(anchor, items, current, on_pick) -> "tk.Toplevel":
+    """圆角下拉菜单；对同一个按钮再点一次就是收起。"""
+    global _OPEN_MENU
+    try:
+        if _OPEN_MENU is not None and _OPEN_MENU.winfo_exists():
+            same = getattr(_OPEN_MENU, "_anchor", None) is anchor
+            _OPEN_MENU.destroy()
+            _OPEN_MENU = None
+            if same:
+                return None
+    except Exception:
+        _OPEN_MENU = None
+    top = tk.Toplevel(anchor)
+    top.withdraw()
+    top.overrideredirect(True)
+    top.attributes("-topmost", True)
+    top.configure(bg=C["border"])
+    card = tk.Frame(top, bg=C["window"])
+    card.pack(padx=1, pady=1)
+    for name in items:
+        active = name == current
+        btn = PillButton(card, name, lambda n=name: (top.destroy(), on_pick(n)),
+                         bg=C["accent_soft"] if active else C["window"],
+                         hover="#dfe6ff" if active else C["hover"],
+                         fg=C["accent"] if active else C["dim"],
+                         font=(FONT_UI, F(11)), padx=S(12), height=S(28),
+                         radius=S(14), min_width=S(168))
+        btn.pack(fill="x", padx=S(4), pady=S(2))
+    top.update_idletasks()
+    w, h = top.winfo_reqwidth(), top.winfo_reqheight()
+    sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+    x = anchor.winfo_rootx()
+    y = anchor.winfo_rooty() + anchor.winfo_height() + S(6)
+    x = max(S(8), min(x, sw - w - S(8)))
+    if y + h > sh - S(8):
+        y = anchor.winfo_rooty() - h - S(6)
+    top.geometry(f"{w}x{h}+{int(x)}+{int(y)}")
+    top.deiconify()
+    top.lift()
+    top._anchor = anchor
+    _OPEN_MENU = top
+    top.bind("<Escape>", lambda e: close_menu())
+    top.bind("<FocusOut>", lambda e: top.after(120, close_menu))
+    top.after(20, lambda: apply_popup_chrome(top))
+    return top
+
+
+_PINNED: list = []
+
+
+def _point_seg_dist(px, py, x1, y1, x2, y2) -> float:
+    """点到线段的距离。"""
+    dx, dy = x2 - x1, y2 - y1
+    if dx == 0 and dy == 0:
+        return ((px - x1) ** 2 + (py - y1) ** 2) ** 0.5
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
+    cx, cy = x1 + t * dx, y1 + t * dy
+    return ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+
+
+def tool_icon(kind: str, size: int, color: str = "#61666b"):
+    """标注工具图标：矩形 / 箭头 / 文字 / 马赛克 / 模糊 / 画笔 / 橡皮。"""
+    if kind == "pen":
+        return pencil_image(size, color)
+    ss = 4
+    S = size * ss
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    u = S / 16.0
+    w = max(2, int(round(1.6 * u)))
+    if kind == "rect":
+        d.rounded_rectangle((3.0 * u, 3.6 * u, 13.0 * u, 12.4 * u),
+                            radius=1.9 * u, outline=color, width=w)
+    elif kind == "arrow":
+        d.line((3.0 * u, 13.0 * u, 12.2 * u, 3.8 * u), fill=color, width=w)
+        d.line((12.2 * u, 3.8 * u, 8.2 * u, 4.6 * u), fill=color, width=w)
+        d.line((12.2 * u, 3.8 * u, 11.4 * u, 7.8 * u), fill=color, width=w)
+    elif kind == "text":
+        d.line((3.6 * u, 4.2 * u, 12.4 * u, 4.2 * u), fill=color, width=w)
+        d.line((8.0 * u, 4.2 * u, 8.0 * u, 12.6 * u), fill=color, width=w)
+    elif kind == "mosaic":
+        cell, gap = 3.2 * u, 1.0 * u
+        for i in range(3):
+            for j in range(3):
+                x0 = 2.6 * u + i * (cell + gap)
+                y0 = 2.6 * u + j * (cell + gap)
+                if (i + j) % 2 == 0:
+                    d.rectangle((x0, y0, x0 + cell, y0 + cell), fill=color)
+                else:
+                    d.rectangle((x0, y0, x0 + cell, y0 + cell), outline=color,
+                                width=max(1, w // 2))
+    elif kind == "blur":
+        c = 8.0 * u
+        for r, alpha, wid in ((6.2, 90, 1.1), (4.4, 160, 1.2), (2.6, 255, 1.3)):
+            layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+            ld = ImageDraw.Draw(layer)
+            ld.ellipse((c - r * u, c - r * u, c + r * u, c + r * u),
+                       outline=color, width=max(1, int(round(wid * u))))
+            if alpha < 255:
+                a = layer.split()[3].point(lambda v: v * alpha // 255)
+                layer.putalpha(a)
+            img = Image.alpha_composite(img, layer)
+            d = ImageDraw.Draw(img)
+    else:  # eraser：斜置橡皮块 + 分界线 + 台面
+        ux, uy = 0.7071, -0.7071
+        px, py = 0.7071, 0.7071
+        base = (3.0 * u, 11.4 * u)
+        hw = 0.145 * S
+        L0, L1 = 0.10 * S, 0.62 * S
+
+        def at(t, s2=0.0):
+            return (base[0] + ux * t + px * s2, base[1] + uy * t + py * s2)
+
+        a1, a2 = at(L0, hw), at(L0, -hw)
+        b1, b2 = at(L1, hw), at(L1, -hw)
+        d.line([a1, b1], fill=color, width=w)
+        d.line([a2, b2], fill=color, width=w)
+        d.line([b1, b2], fill=color, width=w)
+        d.line([a1, a2], fill=color, width=w)
+        c1, c2 = at(L1 * 0.55, hw), at(L1 * 0.55, -hw)
+        d.line([c1, c2], fill=color, width=w)
+        d.line((2.4 * u, 13.6 * u, 13.2 * u, 13.6 * u), fill=color, width=w)
+    return img.resize((size, size), Image.LANCZOS)
+
+
+class AnnotateWindow(tk.Toplevel):
+    """标注窗口：矩形 / 箭头 / 文字 / 马赛克 / 模糊，完成后回传新图。"""
+
+    TOOLS = (("rect", "矩形", "rect"), ("arrow", "箭头", "arrow"),
+             ("mosaic", "马赛克", "mosaic"), ("blur", "模糊", "blur"),
+             ("pen", "画笔", "pen"), ("eraser", "橡皮", "eraser"))
+
+    def __init__(self, master, image: Image.Image, on_done):
+        super().__init__(master)
+        self.on_done = on_done
+        self.base = image.copy()
+        self.shapes: list = []
+        self._undo: list = []
+        self.tool = "rect"
+        self._start = None
+        self._live = None
+
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.scale = min(1.0, (sw * 0.8) / self.base.width,
+                         (sh * 0.72) / self.base.height)
+        disp_w = max(80, int(self.base.width * self.scale))
+        disp_h = max(60, int(self.base.height * self.scale))
+
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(10), pady=S(10))
+
+        tools = tk.Frame(body, bg=C["window"])
+        tools.pack(fill="x", pady=(0, S(10)))
+
+        tk.Frame(body, bg=C["hairline"], height=1).pack(fill="x")
+        self.btns = {}
+        for key, label, glyph in self.TOOLS:
+            if glyph:
+                b = PillButton(tools, "", lambda k=key: self._set_tool(k),
+                               bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                               padx=0, height=S(28), radius=S(14),
+                               min_width=S(36),
+                               image=tool_icon(glyph, S(15), "#61666b"))
+                b._icon_photo = ImageTk.PhotoImage(
+                    tool_icon(glyph, S(15), C["accent"]))
+            else:
+                b = PillButton(tools, label, lambda k=key: self._set_tool(k),
+                               bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                               font=(FONT_UI, F(11)), padx=S(11), height=S(28),
+                               radius=S(14))
+                b._icon_photo = None
+            ToolTip(b, (label + ("（自由绘制）" if key == "pen" else
+                                 "（擦掉标注）" if key == "eraser" else "")))
+            b._img_norm = b._img
+            b._img_hover_norm = b._img_hover
+            b._img_sel = rounded_photo(b._bw, b._bh, b._br, C["accent_soft"])
+            b.pack(side="left", padx=(0, S(6)))
+            self.btns[key] = b
+        PillButton(tools, "完成", self._done, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(12)),
+                   padx=S(14), height=S(28), radius=S(14)).pack(side="right",
+                                                               padx=(S(6), 0))
+        PillButton(tools, "取消", self.destroy, bg=C["window"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(10), height=S(28), radius=S(14)).pack(side="right",
+                                                               padx=(S(6), 0))
+        PillButton(tools, "撤销", self._do_undo, bg=C["window"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(10), height=S(28), radius=S(14)).pack(side="right",
+                                                               padx=(S(16), 0))
+
+        self.canvas = tk.Canvas(body, width=disp_w, height=disp_h,
+                                bg=C["panel2"], highlightthickness=0,
+                                cursor="crosshair")
+        self.canvas.pack(fill="both", expand=True, pady=(S(10), 0))
+        self._photo = None
+        self._refresh_base()
+        self.canvas.bind("<ButtonPress-1>", self._press)
+        self.canvas.bind("<B1-Motion>", self._drag)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
+        self.canvas.bind("<Motion>", self._hover_cursor)
+
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2 - 30)}")
+        self._set_tool("rect")
+        self.deiconify()
+        self.lift()
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.bind("<Escape>", lambda e: self._close_window())
+
+    # ---------- 画布 ----------
+    def _refresh_base(self) -> None:
+        img = self.base
+        if self.scale < 1:
+            img = img.resize((int(img.width * self.scale),
+                              int(img.height * self.scale)), Image.LANCZOS)
+        self._photo = ImageTk.PhotoImage(img)
+        self.canvas.delete("base")
+        self.canvas.create_image(0, 0, image=self._photo, anchor="nw", tags="base")
+        self.canvas.tag_lower("base")
+
+    def _drag_cursor(self, moving: bool) -> None:
+        try:
+            self.canvas.configure(cursor="fleur" if moving else
+                                  ("dotbox" if self.tool == "eraser" else "crosshair"))
+        except tk.TclError:
+            pass
+
+    def _hover_cursor(self, event) -> None:
+        if getattr(self, "_move_idx", -1) >= 0 or self.dragging if hasattr(self, "dragging") else False:
+            return
+        hit = self._hit_shape(event.x, event.y) >= 0 and self.tool != "eraser"
+        self._drag_cursor(False) if not hit else None
+        if hit:
+            try:
+                self.canvas.configure(cursor="fleur")
+            except tk.TclError:
+                pass
+
+    def _kill_prompt(self) -> None:
+        try:
+            if getattr(self, "_prompt", None) is not None:
+                self._prompt.destroy()
+                self._prompt = None
+        except tk.TclError:
+            pass
+
+    def _close_window(self) -> None:
+        self._kill_prompt()
+        self.destroy()
+
+    def _prewarm_prompt(self) -> None:
+        if getattr(self, "_prompt", None) is not None:
+            return
+        try:
+            self._prompt = TextPrompt(self.master, "标注文字", "输入要写的文字…")
+            self._prompt.withdraw()
+        except Exception:
+            log("预热输入窗失败：\n" + traceback.format_exc())
+
+    def _set_tool(self, key: str) -> None:
+        self.tool = key
+        try:
+            self.canvas.configure(cursor="dotbox" if key == "eraser" else "crosshair")
+        except (tk.TclError, AttributeError):
+            pass
+        for k, b in self.btns.items():
+            sel = (k == key)
+            b._img = b._img_sel if sel else b._img_norm
+            b._img_hover = b._img_sel if sel else b._img_hover_norm
+            try:
+                b.itemconfigure(b._bg_item, image=b._img)
+                if b._icon_photo is not None:
+                    b.itemconfigure(b._text,
+                                    image=b._icon_photo if sel else b._photo)
+                else:
+                    b.itemconfigure(b._text,
+                                    fill=C["accent"] if sel else C["dim"],
+                                    font=(FONT_UI, F(11), "bold") if sel
+                                    else (FONT_UI, F(11)))
+            except tk.TclError:
+                pass
+
+    def _hit_shape(self, x: float, y: float) -> int:
+        """返回光标下最上层图形的下标，没有则 -1。"""
+        tol = S(9)
+        for i in range(len(self.shapes) - 1, -1, -1):
+            s = self.shapes[i]
+            kind = s[0]
+            if kind == "rect":
+                x1, y1, x2, y2 = s[1]
+                lx, hx = min(x1, x2) - tol, max(x1, x2) + tol
+                ly, hy = min(y1, y2) - tol, max(y1, y2) + tol
+                inx = lx <= x <= hx
+                iny = ly <= y <= hy
+                near = (abs(x - lx) <= tol or abs(x - hx) <= tol or
+                        abs(y - ly) <= tol or abs(y - hy) <= tol)
+                if inx and iny and near:
+                    return i
+            elif kind == "arrow":
+                x1, y1, x2, y2 = s[1]
+                if (abs(x - x1) <= tol and abs(y - y1) <= tol) or \
+                        (abs(x - x2) <= tol and abs(y - y2) <= tol):
+                    return i
+                if _point_seg_dist(x, y, x1, y1, x2, y2) <= tol * 1.4:
+                    return i
+            elif kind == "text":
+                tx, ty, txt = s[1]
+                w = S(13) * max(1, len(str(txt)))
+                if tx - tol <= x <= tx + w and ty - tol <= y <= ty + S(22):
+                    return i
+            elif kind == "pen":
+                if any(abs(px - x) <= tol and abs(py - y) <= tol for px, py in s[1]):
+                    return i
+        return -1
+
+    def _snapshot(self) -> None:
+        self._undo.append((self.base.copy(), list(self.shapes)))
+        if len(self._undo) > 20:
+            self._undo.pop(0)
+
+    def _do_undo(self) -> None:
+        if not self._undo:
+            return
+        self.base, self.shapes = self._undo.pop()
+        self._refresh_base()
+        self._redraw_shapes()
+
+    def _redraw_shapes(self) -> None:
+        self.canvas.delete("shape")
+        for s in self.shapes:
+            self._draw_shape(s, "shape")
+
+    def _shape_bbox(self, s):
+        kind = s[0]
+        if kind in ("rect", "arrow"):
+            x1, y1, x2, y2 = s[1]
+            return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+        if kind == "pen":
+            xs = [p[0] for p in s[1]]
+            ys = [p[1] for p in s[1]]
+            return min(xs), min(ys), max(xs), max(ys)
+        x, y, txt = s[1]
+        f = tk_font((FONT_UI, F(14), "bold"))
+        return x, y, x + f.measure(str(txt)), y + S(22)
+
+    def _render_shape(self, s):
+        """把单个图形渲染成抗锯齿位图，返回 (PhotoImage, x, y)。"""
+        pad = S(12)
+        x0, y0, x1, y1 = [float(v) for v in self._shape_bbox(s)]
+        w = max(4, int(x1 - x0 + pad * 2))
+        h = max(4, int(y1 - y0 + pad * 2))
+        ss = 3
+        layer = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        ox, oy = (x0 - pad) * ss, (y0 - pad) * ss
+        color = "#ff3b30"
+        kind = s[0]
+        if kind == "rect":
+            d.rectangle((s[1][0] * ss - ox, s[1][1] * ss - oy,
+                         s[1][2] * ss - ox, s[1][3] * ss - oy),
+                        outline=color, width=max(2, S(2) * ss))
+        elif kind == "arrow":
+            geo = arrow_geometry((s[1][0], s[1][1]), (s[1][2], s[1][3]),
+                                 max(2, S(2) * 1.5))
+            if geo:
+                a, b, tip, left, right = geo
+                wpx = max(2, int(round(S(2) * 1.5 * ss)))
+                d.line([(a[0] * ss - ox, a[1] * ss - oy),
+                        (b[0] * ss - ox, b[1] * ss - oy)], fill=color, width=wpx,
+                       joint="curve")
+                d.polygon([(tip[0] * ss - ox, tip[1] * ss - oy),
+                           (left[0] * ss - ox, left[1] * ss - oy),
+                           (right[0] * ss - ox, right[1] * ss - oy)], fill=color)
+        elif kind == "pen":
+            pts = [(px * ss - ox, py * ss - oy) for px, py in s[1]]
+            if len(pts) > 1:
+                d.line(pts, fill=color, width=max(2, S(3) * ss), joint="curve")
+                r = max(2, S(3) * ss) / 2
+                for pt in (pts[0], pts[-1]):
+                    d.ellipse((pt[0] - r, pt[1] - r, pt[0] + r, pt[1] + r),
+                              fill=color)
+        elif kind == "text":
+            x, y, txt = s[1]
+            try:
+                font = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc",
+                                          F(14) * ss // abs(F(14)) * S(14) if False else int(S(14) * ss))
+            except Exception:
+                font = None
+            d.text((x * ss - ox, y * ss - oy), str(txt), fill=color, font=font)
+        layer = layer.resize((w, h), Image.LANCZOS)
+        return ImageTk.PhotoImage(layer), int(x0 - pad), int(y0 - pad)
+
+    def _pen_flush(self) -> None:
+        self._pen_job = None
+        self._pen_t = time.perf_counter()
+        self._draw_pen_preview()
+
+    def _draw_pen_preview(self) -> None:
+        """画笔的实时预览：和落笔后同一套抗锯齿渲染。"""
+        try:
+            if self._live is not None:
+                self.canvas.delete(self._live)
+                if getattr(self, "_shape_photos", None):
+                    self._shape_photos.pop(self._live, None)
+                self._live = None
+            if len(self._stroke) < 2:
+                return
+            photo, x, y = self._render_shape(("pen", list(self._stroke)))
+            self._live = self.canvas.create_image(x, y, image=photo, anchor="nw",
+                                                  tags="live")
+            if not hasattr(self, "_shape_photos"):
+                self._shape_photos = {}
+            self._shape_photos[self._live] = photo
+        except Exception:
+            log("画笔预览失败：\n" + traceback.format_exc())
+
+    def _draw_shape(self, s, tag) -> None:
+        try:
+            photo, x, y = self._render_shape(s)
+            item = self.canvas.create_image(x, y, image=photo, anchor="nw",
+                                            tags=tag)
+            if not hasattr(self, "_shape_photos"):
+                self._shape_photos = {}
+            self._shape_photos[item] = photo
+        except Exception:
+            log("图形渲染失败：\n" + traceback.format_exc())
+
+    def _erase_at(self, x: float, y: float) -> None:
+        """橡皮：擦掉光标附近的标注（笔迹按点、矩形/箭头按端点或边框）。"""
+        r = S(14)
+        keep = []
+        hit = False
+        for s in self.shapes:
+            kind = s[0]
+            if kind == "pen":
+                if any(abs(px - x) <= r and abs(py - y) <= r for px, py in s[1]):
+                    hit = True
+                    continue
+            elif kind in ("rect", "arrow"):
+                x1, y1, x2, y2 = s[1]
+                if (abs(x1 - x) <= r and abs(y1 - y) <= r) or \
+                        (abs(x2 - x) <= r and abs(y2 - y) <= r):
+                    hit = True
+                    continue
+                if kind == "rect":
+                    lx, hx = min(x1, x2), max(x1, x2)
+                    ly, hy = min(y1, y2), max(y1, y2)
+                    if lx - r <= x <= hx + r and ly - r <= y <= hy + r:
+                        # 只在边框附近擦除，避免整块误删
+                        near_edge = (abs(x - lx) <= r or abs(x - hx) <= r or
+                                     abs(y - ly) <= r or abs(y - hy) <= r)
+                        if not near_edge:
+                            keep.append(s)
+                            continue
+                        hit = True
+                        continue
+            elif kind == "text":
+                tx, ty, _t = s[1]
+                if abs(tx - x) <= S(24) and abs(ty - y) <= S(16):
+                    hit = True
+                    continue
+            keep.append(s)
+        if hit:
+            self.shapes = keep
+            self._redraw_shapes()
+
+    # ---------- 交互 ----------
+    def _press(self, event) -> None:
+        self._snapshot()
+        self._start = (event.x, event.y)
+        self._live = None
+        if self.tool != "eraser":
+            idx = self._hit_shape(event.x, event.y)
+            if idx >= 0:
+                self._move_idx = idx
+                self._move_origin = self.shapes[idx]
+                self._move_pt = (event.x, event.y)
+                self._start = None
+                self._drag_cursor(True)
+                return
+        if self.tool == "pen":
+            self._stroke = [(event.x, event.y)]
+            self._pen_t = 0.0
+            self._pen_job = None
+            self._live = None
+        elif self.tool == "eraser":
+            self._erase_at(event.x, event.y)
+            self._erasing = True
+
+    def _drag(self, event) -> None:
+        if getattr(self, "_move_idx", -1) >= 0:
+            dx = event.x - self._move_pt[0]
+            dy = event.y - self._move_pt[1]
+            kind, data = self._move_origin
+            if kind in ("rect", "arrow"):
+                new = (data[0] + dx, data[1] + dy, data[2] + dx, data[3] + dy)
+            elif kind == "text":
+                new = (data[0] + dx, data[1] + dy, data[2])
+            else:
+                new = [(px + dx, py + dy) for px, py in data]
+            self.shapes[self._move_idx] = (kind, new)
+            self._redraw_shapes()
+            return
+        if not self._start:
+            return
+        if self.tool == "pen":
+            px, py = self._stroke[-1]
+            if abs(event.x - px) < 2 and abs(event.y - py) < 2:
+                return
+            self._stroke.append((event.x, event.y))
+            now = time.perf_counter()
+            if now - self._pen_t < 0.028:
+                # 拖动太快时补一帧，保证松手前画面是最新的
+                if getattr(self, "_pen_job", None) is None:
+                    self._pen_job = self.after(30, self._pen_flush)
+                return
+            self._pen_t = now
+            self._draw_pen_preview()
+            return
+        if self.tool == "eraser":
+            self._erase_at(event.x, event.y)
+            return
+        if self._live is not None:
+            self.canvas.delete(self._live)
+        x0, y0 = self._start
+        if self.tool == "arrow":
+            try:
+                photo, px, py = self._render_shape(
+                    ("arrow", (x0, y0, event.x, event.y)))
+                if self._live is not None:
+                    self.canvas.delete(self._live)
+                self._live = self.canvas.create_image(px, py, image=photo,
+                                                      anchor="nw", tags="live")
+                if not hasattr(self, "_shape_photos"):
+                    self._shape_photos = {}
+                self._shape_photos[self._live] = photo
+            except Exception:
+                self._live = self.canvas.create_line(
+                    x0, y0, event.x, event.y, fill="#ff3b30", width=2,
+                    arrow="last", arrowshape=(12, 14, 5))
+        else:
+            self._live = self.canvas.create_rectangle(
+                x0, y0, event.x, event.y, outline="#ff3b30", width=2,
+                dash=(4, 3))
+
+    def _release(self, event) -> None:
+        if getattr(self, "_move_idx", -1) >= 0:
+            self._move_idx = -1
+            self._move_origin = None
+            self._drag_cursor(False)
+            return
+        if not self._start:
+            return
+        x0, y0 = self._start
+        x1, y1 = event.x, event.y
+        self._start = None
+        if self.tool == "pen":
+            if getattr(self, "_pen_job", None) is not None:
+                try:
+                    self.after_cancel(self._pen_job)
+                except tk.TclError:
+                    pass
+                self._pen_job = None
+            pts = list(getattr(self, "_stroke", []))
+            self._stroke = []
+            if self._live is not None:
+                self.canvas.delete(self._live)
+                self._live = None
+            if len(pts) > 1:
+                s = ("pen", pts)
+                self.shapes.append(s)
+                self._draw_shape(s, "shape")
+            return
+        if self.tool == "eraser":
+            self._erasing = False
+            return
+        if self._live is not None:
+            self.canvas.delete(self._live)
+            self._live = None
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if self.tool == "text":
+            if max(dx, dy) <= S(8):
+                self._add_text(x0, y0)
+            return
+        if self.tool == "arrow":
+            if (dx * dx + dy * dy) ** 0.5 < 6:
+                return
+        elif dx < 4 or dy < 4:
+            return
+        if self.tool in ("rect", "arrow"):
+            s = (self.tool, (x0, y0, x1, y1))
+            self.shapes.append(s)
+            self._draw_shape(s, "shape")
+        elif self.tool in ("mosaic", "blur"):
+            self._pixelate(x0, y0, x1, y1, self.tool)
+            self._refresh_base()
+
+    def _add_text(self, x: int, y: int) -> None:
+        text = TextPrompt.ask(self, "标注文字", "输入要写的文字…",
+                              reuse=getattr(self, "_prompt", None))
+        if not text:
+            return
+        self._snapshot()
+        s = ("text", (x, y, text))
+        self.shapes.append(s)
+        self._draw_shape(s, "shape")
+
+    def _pixelate(self, x0: int, y0: int, x1: int, y1: int, mode: str) -> None:
+        k = self.scale or 1.0
+        box = (int(min(x0, x1) / k), int(min(y0, y1) / k),
+               int(max(x0, x1) / k), int(max(y0, y1) / k))
+        box = (max(0, box[0]), max(0, box[1]),
+               min(self.base.width, box[2]), min(self.base.height, box[3]))
+        if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+            return
+        region = self.base.crop(box)
+        if mode == "blur":
+            region = region.filter(ImageFilter.GaussianBlur(7))
+        else:
+            small = region.resize((max(1, region.width // 12),
+                                   max(1, region.height // 12)), Image.BILINEAR)
+            region = small.resize((box[2] - box[0], box[3] - box[1]), Image.NEAREST)
+        self.base.paste(region, box)
+
+    # ---------- 输出 ----------
+    def _done(self) -> None:
+        k = self.scale or 1.0
+        out = self.base.copy()
+        d = ImageDraw.Draw(out)
+        for s in self.shapes:
+            if s[0] == "rect":
+                x1, y1, x2, y2 = [v / k for v in s[1]]
+                d.rectangle((x1, y1, x2, y2), outline="#ff3b30", width=max(2, int(3 / k)))
+            elif s[0] == "arrow":
+                x1, y1, x2, y2 = [v / k for v in s[1]]
+                out = draw_arrow_aa(out, (x1, y1), (x2, y2), "#ff3b30",
+                                    width=max(2, int(round(3 / k))))
+                d = ImageDraw.Draw(out)
+            elif s[0] == "pen":
+                pts = [(px / k, py / k) for px, py in s[1]]
+                if len(pts) > 1:
+                    d.line(pts, fill="#ff3b30", width=max(2, int(3 / k)),
+                           joint="curve")
+            elif s[0] == "text":
+                x, y, text = s[1][0] / k, s[1][1] / k, s[1][2]
+                try:
+                    font = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc",
+                                              max(12, int(16 / k)))
+                except Exception:
+                    font = None
+                d.text((x, y), text, fill="#ff3b30", font=font)
+        cb = self.on_done
+        self._kill_prompt()
+        self.destroy()
+        if cb:
+            cb(out)
+
+
+class TextPrompt(tk.Toplevel):
+    """App 同款样式的单行输入弹窗（替代 tkinter.simpledialog）。"""
+
+    def __init__(self, master, title: str, hint: str = "", initial: str = ""):
+        super().__init__(master)
+        self.result: str | None = None
+        self._done = tk.IntVar(master=self, value=0)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(18), pady=(S(14), S(16)))
+
+        head = tk.Frame(body, bg=C["window"])
+        head.pack(fill="x")
+        try:
+            self._icon = ImageTk.PhotoImage(window_glyph("pencil", S(14)))
+            tk.Label(head, image=self._icon, bg=C["window"]).pack(side="left",
+                                                                  padx=(0, S(8)))
+        except Exception:
+            pass
+        tk.Label(head, text=title, bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(12), "bold")).pack(side="left")
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self._finish(None))
+
+        self.field = RoundedField(body, height=S(40), radius=S(12))
+        self.field.pack(fill="x", pady=(S(12), 0))
+        self.field.entry.insert(0, initial)
+        self.field.set_hint(hint or "输入内容…", show=not initial)
+
+        foot = tk.Frame(body, bg=C["window"])
+        foot.pack(fill="x", pady=(S(14), 0))
+        PillButton(foot, "确定", self._ok, bg=C["accent_soft"], hover="#dfe6ff",
+                   fg=C["accent"], font=(FONT_UI, F(12)), padx=S(16),
+                   height=S(30), radius=S(15)).pack(side="right")
+        PillButton(foot, "取消", lambda: self._finish(None), bg=C["window"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(12)),
+                   padx=S(12), height=S(30), radius=S(15)).pack(side="right",
+                                                                padx=(0, S(8)))
+
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self._finish(None))
+        self.field.entry.bind("<Return>", lambda e: self._ok())
+
+        self.update_idletasks()
+        w, h = max(S(360), self.winfo_reqwidth()), self.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 3}")
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+        self.field.entry.focus_force()
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.after(60, lambda: set_rounded_region(self, S(12)))
+        self.after(80, lambda: self.field.entry.icursor("end"))
+
+    def _ok(self) -> None:
+        text = self.field.entry.get().strip()
+        if not text:
+            self._finish(None)
+            return
+        self._finish(text)
+
+    def _finish(self, value) -> None:
+        self.result = value
+        try:
+            self.withdraw()
+            self._done.set(self._done.get() + 1)
+        except tk.TclError:
+            pass
+
+    def open(self, initial: str = "") -> str | None:
+        """复用已有窗口：重置内容 -> 显示 -> 等关闭。"""
+        self.result = None
+        try:
+            self.field.entry.delete(0, "end")
+            if initial:
+                self.field.entry.insert(0, initial)
+            self.field.set_hint("输入要写的文字…", show=not initial)
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+            self.field.entry.focus_force()
+            self.after(20, lambda: self.field.entry.icursor("end"))
+            self.wait_variable(self._done)
+        except tk.TclError:
+            pass
+        return self.result
+
+    @classmethod
+    def ask(cls, master, title: str, hint: str = "", initial: str = "",
+            reuse=None):
+        if reuse is not None and getattr(reuse, "winfo_exists", lambda: 0)():
+            return reuse.open(initial)
+        dlg = cls(master, title, hint, initial)
+        return dlg.open(initial)
+
+
+class HistoryWindow(tk.Toplevel):
+    """本地对话历史：搜索、查看、复制、导出、删除。数据在 history.jsonl。"""
+
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.records = history_load()
+        self.shown = list(self.records)
+        self.current = None
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(16), pady=(S(12), S(14)))
+
+        head = tk.Frame(body, bg=C["window"])
+        head.pack(fill="x")
+        tk.Label(head, text="对话历史", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(13), "bold")).pack(side="left")
+        self.count_lbl = tk.Label(head, text=f"　{len(self.records)} 条",
+                                  bg=C["window"], fg=C["dimmer"],
+                                  font=(FONT_UI, F(11)))
+        self.count_lbl.pack(side="left")
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.destroy())
+
+        search = RoundedField(body, height=S(34), radius=S(11))
+        search.pack(fill="x", pady=(S(10), S(8)))
+        search.set_hint("搜索问题或回答…", show=True)
+        search.entry.bind("<KeyRelease>", lambda e: self._filter(search.entry.get()),
+                          add="+")
+
+        split = tk.Frame(body, bg=C["window"])
+        split.pack(fill="both", expand=True)
+
+        left = tk.Frame(split, bg=C["window"], width=S(300))
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        self.listbox = tk.Listbox(left, bg=C["window"], fg=C["text"], bd=0,
+                                  highlightthickness=0, activestyle="none",
+                                  font=(FONT_UI, F(12)),
+                                  selectbackground=C["accent_soft"],
+                                  selectforeground=C["accent"],
+                                  exportselection=False)
+        self.listbox.pack(fill="both", expand=True, padx=(0, S(10)))
+        self.listbox.bind("<<ListboxSelect>>", self._on_select)
+        tk.Frame(split, bg=C["hairline"], width=1).pack(side="left", fill="y")
+
+        right = tk.Frame(split, bg=C["window"])
+        right.pack(side="left", fill="both", expand=True, padx=(S(12), 0))
+
+        self.q_lbl = tk.Label(right, text="选择左侧一条记录", bg=C["window"],
+                              fg=C["dim"], font=(FONT_UI, F(12), "bold"),
+                              anchor="w", justify="left", wraplength=S(420))
+        self.q_lbl.pack(fill="x")
+        tk.Frame(right, bg=C["hairline"], height=1).pack(fill="x", pady=(S(8), S(8)))
+        foot = tk.Frame(right, bg=C["window"])
+        foot.pack(side="bottom", fill="x", pady=(S(10), 0))
+
+        self.answer = tk.Text(right, bg=C["window"], fg=C["text"], bd=0,
+                              highlightthickness=0, wrap="char", padx=0, pady=0,
+                              font=(FONT_UI, F(13)), state="disabled")
+        self.answer.pack(fill="both", expand=True)
+        PillButton(foot, "复制回答", self._copy_answer, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left",
+                                                                padx=(0, S(8)))
+        PillButton(foot, "复制问题", self._copy_question, bg=C["panel2"],
+                   hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left",
+                                                                padx=(0, S(8)))
+        PillButton(foot, "导出全部", self._export_all, bg=C["panel2"],
+                   hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left",
+                                                                padx=(0, S(8)))
+        PillButton(foot, "删除这条", self._delete, bg=C["panel2"],
+                   hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left")
+
+        self._fill_list()
+
+        w, h = S(900), S(560)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{min(w, sw - S(60))}x{min(h, sh - S(160))}"
+                      f"+{(sw - w) // 2}+{(sh - h) // 2 - S(30)}")
+        self.deiconify()
+        self.lift()
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.after(30, lambda: apply_popup_chrome(self))
+
+    def _fill_list(self) -> None:
+        self.listbox.delete(0, "end")
+        for rec in self.shown:
+            ts = str(rec.get("ts") or "")[-11:]
+            q = str(rec.get("question") or "").replace("\n", " ")[:34]
+            self.listbox.insert("end", f" {ts}  {q}")
+        if self.shown:
+            self.listbox.selection_set(0)
+            self._show(self.shown[0])
+
+    def _filter(self, text: str) -> None:
+        key = (text or "").strip().lower()
+        if not key:
+            self.shown = list(self.records)
+        else:
+            self.shown = [r for r in self.records
+                          if key in str(r.get("question", "")).lower()
+                          or key in str(r.get("answer", "")).lower()]
+        self.count_lbl.configure(text=f"　{len(self.shown)} 条")
+        self._fill_list()
+
+    def _on_select(self, _e=None) -> None:
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        idx = sel[0]
+        if 0 <= idx < len(self.shown):
+            self._show(self.shown[idx])
+
+    def _show(self, rec: dict) -> None:
+        self.current = rec
+        q = str(rec.get("question") or "")
+        meta = f"{rec.get('ts', '')}　{rec.get('model', '')}"
+        self.q_lbl.configure(text=f"{q}\n{meta}")
+        self.answer.configure(state="normal")
+        self.answer.delete("1.0", "end")
+        self.answer.insert("1.0", str(rec.get("answer") or ""))
+        self.answer.configure(state="disabled")
+
+    def _copy_answer(self) -> None:
+        if not self.current:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(str(self.current.get("answer") or ""))
+            self.app.toast("已复制回答")
+        except tk.TclError:
+            pass
+
+    def _copy_question(self) -> None:
+        if not self.current:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(str(self.current.get("question") or ""))
+            self.app.toast("已复制问题")
+        except tk.TclError:
+            pass
+
+    def _export_all(self) -> None:
+        try:
+            out = (Path.home() / "Desktop" /
+                   f"截问历史_{time.strftime('%Y%m%d_%H%M%S')}.md")
+            parts = ["# 截问 SnapAsk · 对话历史\n"]
+            for rec in self.shown:
+                parts.append(f"## {rec.get('ts', '')} · {rec.get('model', '')}\n")
+                parts.append(f"**问：** {rec.get('question', '')}\n")
+                parts.append(f"{rec.get('answer', '')}\n")
+            out.write_text("\n".join(parts), encoding="utf-8")
+            self.app.toast(f"已导出 {out.name}")
+        except Exception as exc:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.app.toast(f"导出失败：{exc}")
+
+    def _delete(self) -> None:
+        if not self.current:
+            return
+        target = self.current
+        self.records = [r for r in self.records if r is not target]
+        try:
+            import json as _json
+            with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+                for rec in reversed(self.records):
+                    f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            log(traceback.format_exc())
+        self.current = None
+        self.shown = list(self.records)
+        self.count_lbl.configure(text=f"　{len(self.shown)} 条")
+        self._fill_list()
+        self.app.toast("已删除")
+
+
+class SettingsWindow(tk.Toplevel):
+    """轻量设置窗：模型、字号、几个开关，改完直接写回 config.json。"""
+
+    TOGGLES = (
+        ("copy_image", "截图同时放入剪贴板"),
+        ("auto_fit", "窗口尺寸随内容自适应"),
+        ("ask_before_analyze", "框选后先问一句再分析"),
+        ("typing_sound", "流式输出打字音效"),
+        ("dark_theme", "深色模式（新窗口生效）"),
+        ("clipboard_watch", "复制图片后自动弹提问条"),
+        ("history_enabled", "记录对话历史"),
+    )
+
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.cfg = app.cfg
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(22), pady=S(18))
+
+        tk.Label(body, text="设置", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(16), "bold")).pack(anchor="w", pady=(0, S(12)))
+
+        row = tk.Frame(body, bg=C["window"])
+        row.pack(fill="x", pady=S(6))
+        tk.Label(row, text="模型", bg=C["window"], fg=C["dim"],
+                 font=(FONT_UI, F(12))).pack(side="left")
+        self.model_btn = PillButton(row, str(self.cfg.get("model", "")),
+                                    self._pick_model, bg=C["panel2"],
+                                    hover=C["hover"], fg=C["dim"],
+                                    font=(FONT_UI, F(11)), padx=S(12),
+                                    height=S(28), radius=S(14))
+        self.model_btn.pack(side="right")
+
+        row = tk.Frame(body, bg=C["window"])
+        row.pack(fill="x", pady=S(6))
+        tk.Label(row, text="字号", bg=C["window"], fg=C["dim"],
+                 font=(FONT_UI, F(12))).pack(side="left")
+        self.font_lbl = tk.Label(row, text="", bg=C["window"], fg=C["text"],
+                                 font=(FONT_UI, F(12), "bold"))
+        self.font_lbl.pack(side="right")
+        PillButton(row, "+", self._font_up, bg=C["window"], hover=C["hover"],
+                   fg=C["dim"], padx=0, height=S(26), radius=S(13),
+                   min_width=S(28), font=(FONT_UI, F(14))).pack(
+            side="right", padx=(S(6), 0))
+        PillButton(row, "−", self._font_down, bg=C["window"], hover=C["hover"],
+                   fg=C["dim"], padx=0, height=S(26), radius=S(13),
+                   min_width=S(28), font=(FONT_UI, F(14))).pack(side="right")
+
+        self.toggle_btns = {}
+        for key, label in self.TOGGLES:
+            if key == "dark_theme":
+                self.cfg["dark_theme"] = (self.cfg.get("theme") == "dark")
+            row = tk.Frame(body, bg=C["window"])
+            row.pack(fill="x", pady=S(5))
+            tk.Label(row, text=label, bg=C["window"], fg=C["dim"],
+                     font=(FONT_UI, F(12))).pack(side="left")
+            sw = ToggleSwitch(row, bool(self.cfg.get(key, True)),
+                              lambda k=key: self._toggle(k))
+            sw.pack(side="right")
+            self.toggle_btns[key] = sw
+
+        row = tk.Frame(body, bg=C["window"])
+        row.pack(fill="x", pady=S(5))
+        tk.Label(row, text="开机自动启动", bg=C["window"], fg=C["dim"],
+                 font=(FONT_UI, F(12))).pack(side="left")
+        self.startup_btn = ToggleSwitch(row, startup_enabled(),
+                                        self._toggle_startup)
+        self.startup_btn.pack(side="right")
+        self._refresh_startup()
+
+        tk.Label(body, text="快捷键请在 config.json 里改（改完重启生效）",
+                 bg=C["window"], fg=C["dimmer"],
+                 font=(FONT_UI, F(10))).pack(anchor="w", pady=(S(10), 0))
+
+        actions = tk.Frame(body, bg=C["window"])
+        actions.pack(fill="x", pady=(S(14), 0))
+        PillButton(actions, "保存并关闭", self._save, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(12)),
+                   padx=S(14), height=S(32), radius=S(16)).pack(side="right")
+        PillButton(actions, "取消", self.destroy, bg=C["window"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(12)),
+                   padx=S(12), height=S(32), radius=S(16)).pack(
+            side="right", padx=(0, S(8)))
+
+        self.update_idletasks()
+        w, h = max(self.winfo_reqwidth(), S(360)), self.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 3}")
+        self._refresh()
+        self.deiconify()
+        self.lift()
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _refresh(self) -> None:
+        self.font_lbl.configure(text=f"{float(self.cfg.get('font_scale', 1.0)):.2f}")
+        for key, sw in self.toggle_btns.items():
+            sw.set(bool(self.cfg.get(key, True)))
+
+    def _refresh_startup(self) -> None:
+        self.startup_btn.set(startup_enabled(), animate=False)
+
+    def _toggle_startup(self) -> None:
+        on = not startup_enabled()
+        ok = set_startup(on)
+        self._refresh_startup()
+        if ok:
+            self.app.toast("已开启开机自启" if on else "已关闭开机自启")
+        else:
+            self.app.toast("设置开机自启失败，详见 app.log")
+
+    def _pick_model(self) -> None:
+        models = self.cfg.get("models") or [self.cfg.get("model")]
+        popup_menu(self.model_btn, list(models), str(self.cfg.get("model")),
+                   self._set_model)
+
+    def _set_model(self, name: str) -> None:
+        self.cfg["model"] = name
+        self.model_btn.itemconfigure(self.model_btn._text, text=name)
+
+    def _font_up(self) -> None:
+        self.cfg["font_scale"] = min(1.4, round(float(self.cfg.get("font_scale", 1.0)) + 0.05, 2))
+        self._refresh()
+
+    def _font_down(self) -> None:
+        self.cfg["font_scale"] = max(0.8, round(float(self.cfg.get("font_scale", 1.0)) - 0.05, 2))
+        self._refresh()
+
+    def _toggle(self, key: str) -> None:
+        val = bool(self.toggle_btns[key]._on)
+        if key == "dark_theme":
+            self.cfg["theme"] = "dark" if val else "light"
+            set_theme(val)
+            save_config(self.cfg)
+        else:
+            self.cfg[key] = val
+        self._refresh()
+
+    def _save(self) -> None:
+        try:
+            save_config(self.cfg)
+            set_font_scale(float(self.cfg.get("font_scale", 1.0)))
+            try:
+                self.app.client.model = str(self.cfg.get("model") or
+                                            self.app.client.model)
+            except Exception:
+                pass
+            self.app.toast("设置已保存 · 字号与标题栏模式重启后完全生效")
+        except Exception:
+            log(traceback.format_exc())
+        self.destroy()
+
+
+
+_CLICK_WAV = None
+
+
+def click_sound() -> bytes | None:
+    """合成一个极短的键盘敲击声（内存 wav，不落盘）。"""
+    global _CLICK_WAV
+    if _CLICK_WAV is not None:
+        return _CLICK_WAV
+    try:
+        import io as _io
+        import random
+        import struct
+        import wave
+
+        rate = 22050
+        n = int(rate * 0.022)
+        buf = bytearray()
+        for i in range(n):
+            env = (1.0 - i / n) ** 2
+            v = random.uniform(-1, 1) * 0.35 * env
+            buf.extend(struct.pack("<h", int(v * 32767)))
+        out = _io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(bytes(buf))
+        _CLICK_WAV = out.getvalue()
+    except Exception:
+        log(traceback.format_exc())
+        _CLICK_WAV = b""
+    return _CLICK_WAV
+
+
+def play_click() -> None:
+    try:
+        import winsound
+        data = click_sound()
+        if data:
+            winsound.PlaySound(data, winsound.SND_MEMORY | winsound.SND_ASYNC
+                              | winsound.SND_NODEFAULT)
+    except Exception:
+        pass
+
+
+def _grab_bbox(bbox) -> Image.Image:
+    x1, y1, x2, y2 = [int(v) for v in bbox]
+    return ImageGrab.grab(bbox=(x1, y1, x2, y2), all_screens=True)
+
+
+def _scroll_at(x: int, y: int, clicks: int) -> None:
+    """在指定屏幕坐标滚动鼠标滚轮（负值向下）。"""
+    try:
+        USER32.SetCursorPos(int(x), int(y))
+        MOUSEEVENTF_WHEEL = 0x0800
+        for _ in range(abs(clicks)):
+            USER32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0,
+                               -120 if clicks > 0 else 120, 0)
+            time.sleep(0.01)
+    except Exception:
+        log("滚动失败：\n" + traceback.format_exc())
+
+
+def _verify_overlap(top: Image.Image, bottom: Image.Image, k: int) -> float:
+    """校验「重叠 k 像素」是否成立：把重叠区切成若干条带逐一比对，返回最大差异。"""
+    try:
+        y = top.height - k
+        if k < 12 or y < 0:
+            return 1.0
+        bands = 6
+        bh = max(8, k // bands)
+        worst = 0.0
+        for i in range(bands):
+            off = int(i * (k - bh) / max(1, bands - 1))
+            a = top.crop((0, y + off, top.width, y + off + bh)).convert("L")
+            b = bottom.crop((0, off, bottom.width, off + bh)).convert("L")
+            pa = list(a.resize((120, 8)).getdata())
+            pb = list(b.resize((120, 8)).getdata())
+            ink = sum(1 for v in pa if v < 200) / len(pa)
+            if ink < 0.02 and sum(1 for v in pb if v < 200) / len(pb) < 0.02:
+                continue
+            diff = sum(abs(x - y2) for x, y2 in zip(pa, pb)) / (len(pa) * 255.0)
+            worst = max(worst, diff)
+        return worst
+    except Exception:
+        return 1.0
+
+
+def _find_overlap(top: Image.Image, bottom: Image.Image) -> int:
+    """逐像素寻找最大可信重叠高度，找不到返回 0。"""
+    try:
+        h = min(top.height, bottom.height)
+        for k in range(h - 12, 16, -1):
+            if _verify_overlap(top, bottom, k) < 0.03:
+                return k
+        return 0
+    except Exception:
+        return 0
+
+
+def scroll_capture(bbox, max_frames: int = 12, on_progress=None):
+    """在给定区域里自动滚动并拼接长截图，返回 PIL 图（失败返回 None）。"""
+    try:
+        x1, y1, x2, y2 = [int(v) for v in bbox]
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        prev = _grab_bbox(bbox)
+        canvas = prev.copy()
+        for i in range(max_frames - 1):
+            if on_progress:
+                try:
+                    on_progress(i + 1, max_frames)
+                except Exception:
+                    pass
+            _scroll_at(cx, cy, 4)
+            time.sleep(0.22)
+            frame = _grab_bbox(bbox)
+            if frame.size != prev.size:
+                break
+            if _mostly_same(prev, frame):
+                break                     # 没有滚动（到底了）
+            overlap = _find_overlap(prev, frame)
+            if overlap <= 8:
+                break                     # 认不出重叠，宁可不拼
+            tail = frame.crop((0, overlap, frame.width, frame.height))
+            if tail.height <= 4:
+                break
+            merged = Image.new("RGB", (canvas.width, canvas.height + tail.height))
+            merged.paste(canvas, (0, 0))
+            merged.paste(tail, (0, canvas.height))
+            canvas = merged
+            prev = frame
+            if canvas.height > 14000:
+                break
+        return canvas
+    except Exception:
+        log("滚动截图失败：\n" + traceback.format_exc())
+        return None
+
+
+def _is_blank(img: Image.Image) -> bool:
+    small = img.convert("L").resize((32, 32))
+    data = list(small.getdata())
+    return max(data) - min(data) < 6
+
+
+def _mostly_same(a: Image.Image, b: Image.Image) -> bool:
+    try:
+        pa = list(a.convert("L").resize((64, 64)).getdata())
+        pb = list(b.convert("L").resize((64, 64)).getdata())
+        diff = sum(abs(x - y) for x, y in zip(pa, pb)) / (len(pa) * 255.0)
+        return diff < 0.02
+    except Exception:
+        return False
+
+
+class ToolTip:
+    """悬停 0.4 秒后浮出的圆角提示条。"""
+
+    _current = None
+
+    def __init__(self, widget, text: str, delay: int = 400):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self._job = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _e=None) -> None:
+        self._cancel()
+        try:
+            self._job = self.widget.after(self.delay, self._show)
+        except tk.TclError:
+            self._job = None
+
+    def _cancel(self) -> None:
+        if self._job is not None:
+            try:
+                self.widget.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+
+    def _hide(self, _e=None) -> None:
+        self._cancel()
+        if ToolTip._current is not None:
+            try:
+                ToolTip._current.destroy()
+            except tk.TclError:
+                pass
+            ToolTip._current = None
+
+    def _show(self) -> None:
+        self._job = None
+        if not alive(self.widget):
+            return
+        self._hide()
+        try:
+            tip = tk.Toplevel(self.widget)
+            tip.overrideredirect(True)
+            tip.attributes("-topmost", True)
+            tip.configure(bg=C["border"])
+            tk.Label(tip, text=self.text, bg=C["window"], fg=C["text"],
+                     font=(FONT_UI, F(10)), padx=S(9), pady=S(4)).pack(
+                padx=1, pady=1)
+            tip.update_idletasks()
+            w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
+            wx = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
+            wy = self.widget.winfo_rooty() + self.widget.winfo_height() + S(6)
+            sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
+            x = max(S(6), min(wx - w // 2, sw - w - S(6)))
+            y = min(wy, sh - h - S(6))
+            tip.geometry(f"{w}x{h}+{int(x)}+{int(y)}")
+            tip.after(10, lambda: (set_rounded_region(tip, S(8)),
+                       apply_popup_chrome(tip)))
+            ToolTip._current = tip
+        except tk.TclError:
+            pass
+
+
+class PinWindow(tk.Toplevel):
+    """把截图钉在屏幕上：置顶、可拖动、右键或 Esc 关闭。"""
+
+    def __init__(self, master, image: Image.Image):
+        super().__init__(master)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        img = image.copy()
+        limit_w, limit_h = sw * 0.55, sh * 0.75
+        scale = min(limit_w / img.width, limit_h / img.height, 1.0)
+        if scale < 1:
+            img = img.resize((max(1, int(img.width * scale)),
+                              max(1, int(img.height * scale))), Image.LANCZOS)
+        self._photo = ImageTk.PhotoImage(img)
+        lbl = tk.Label(self, image=self._photo, bd=0, bg=C["window"],
+                       cursor="fleur")
+        lbl.pack(padx=1, pady=1)
+        self._lbl = lbl
+
+        self.geometry(f"+{max(0, (sw - img.width) // 2)}+{max(0, (sh - img.height) // 2 - 40)}")
+        self.after(30, lambda: apply_popup_chrome(self))
+
+        self._off = None
+        lbl.bind("<ButtonPress-1>", self._press)
+        lbl.bind("<B1-Motion>", self._move)
+        lbl.bind("<Double-Button-1>", lambda e: self.close())
+        lbl.bind("<Button-3>", lambda e: self.close())
+        self.bind("<Escape>", lambda e: self.close())
+        _PINNED.append(self)
+
+    def _press(self, event) -> None:
+        self._off = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
+
+    def _move(self, event) -> None:
+        if not self._off:
+            return
+        dx, dy = self._off
+        self.geometry(f"+{int(event.x_root - dx)}+{int(event.y_root - dy)}")
+
+    def close(self) -> None:
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        if self in _PINNED:
+            _PINNED.remove(self)
+
+
+def show_preview(master, image, on_close=None) -> None:
+    """点缩略图放大看原图：点击任意处 / Esc 关闭。"""
+    top = tk.Toplevel(master)
+    top.overrideredirect(True)
+    top.attributes("-topmost", True)
+    sw, sh = master.winfo_screenwidth(), master.winfo_screenheight()
+    img = image.copy()
+    scale = min((sw * 0.82) / max(1, img.width), (sh * 0.82) / max(1, img.height), 1.0)
+    if scale < 1:
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+                         Image.LANCZOS)
+    photo = ImageTk.PhotoImage(img)
+    lbl = tk.Label(top, image=photo, bd=0, bg="#000000", highlightthickness=S(1),
+                   highlightbackground=C["border"])
+    lbl.image = photo
+    lbl.pack()
+    top.geometry(f"+{max(0, (sw - img.width) // 2)}+{max(0, (sh - img.height) // 2)}")
+
+    def close(_e=None):
+        try:
+            top.destroy()
+        except tk.TclError:
+            pass
+        if on_close is not None:
+            try:
+                on_close()
+            except tk.TclError:
+                pass
+        return "break"
+
+    top.bind("<Button-1>", close)
+    top.bind("<Escape>", close)
+    lbl.bind("<Button-1>", close)
+    top.lift()
+    try:
+        top.focus_force()
+    except tk.TclError:
+        pass
+
+
+class AskBar(tk.Toplevel):
+    """框选后的小聚光灯：选个问法提问，或直接就地翻译。"""
+
+    LANGS = ["自动", "中文", "English", "日本語", "한국어", "Français",
+             "Deutsch", "Español", "Русский"]
+
+    def __init__(self, master, image, bbox, on_submit, on_cancel, presets,
+                 default_question="请分析这张截图。", client=None, on_explain=None,
+                 target="自动", on_target=None, on_recapture=None,
+                 persona="正经", on_persona=None, on_event=None,
+                 persona_names=None, cfg=None, anchor_center=False):
+        super().__init__(master)
+        self.cfg = cfg if cfg is not None else {}
+        self._anchor_center = anchor_center
+        self.on_submit = on_submit
+        self.on_cancel = on_cancel
+        self.default_question = default_question
+        self.client = client
+        self.on_explain = on_explain
+        self.on_target = on_target
+        self.on_recapture = on_recapture
+        self.persona = persona or "正经"
+        self.on_persona = on_persona
+        self.on_event = on_event
+        self.persona_names = list(persona_names or ["正经"])
+        self.image = image
+        self.bbox = bbox
+        self._closed = False
+        self._busy = False
+        self._trans = None
+        self._ocr_text = ""
+        self._ocr_formulas = []
+        self._target = target if target in self.LANGS else "自动"
+        self._menu = None
+
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        self.card = tk.Frame(self, bg=C["window"])
+        self.card.pack(fill="both", expand=True)
+
+        body = tk.Frame(self.card, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(16), pady=S(14))
+        self.body = body
+
+        thumb = tk.Canvas(body, width=S(58), height=S(58), bg=C["window"],
+                          highlightthickness=0, cursor="fleur")
+        thumb.pack(side="left", padx=(0, S(14)))
+        self._drag_off = None
+        self._moved = False
+        self._thumb_canvas = thumb
+        self._thumb_photo = self._make_thumb(image)
+        thumb.create_image(S(29), S(29), image=self._thumb_photo)
+        thumb.bind("<ButtonPress-1>", lambda e: setattr(self, "_dragging", False))
+        thumb.bind("<ButtonRelease-1>", self._thumb_click)
+
+        right = tk.Frame(body, bg=C["window"])
+        right.pack(side="left", fill="both", expand=True)
+
+        # 整块空白区域都能拖动（有自己光标的控件除外：输入框 xterm、按钮 hand2）
+        for area in (self.card, body, right, thumb):
+            self._bind_drag(area)
+            try:
+                area.configure(cursor="fleur")
+            except tk.TclError:
+                pass
+
+        chips = tk.Frame(right, bg=C["window"])
+        chips.pack(fill="x")
+        self._chips = []
+        for text in presets[:4]:
+            btn = PillButton(chips, text, lambda t=text: self._submit(t),
+                             bg=C["panel2"], hover="#e8ebef", fg=C["dim"],
+                             font=(FONT_UI, F(11)), padx=S(11), height=S(28),
+                             radius=S(13))
+            btn.pack(side="left", padx=(0, S(8)))
+            self._chips.append(btn)
+
+        self.btn_persona = PillButton(chips, f"{self.persona} ▾",
+                                      self._pick_persona,
+                                      bg=C["window"], hover=C["panel2"],
+                                      fg=C["dim"], font=(FONT_UI, F(11)),
+                                      padx=S(12), height=S(28), radius=S(14),
+                                      outline=C["border"])
+        self.btn_persona.pack(side="left", padx=(0, S(8)))
+        ToolTip(self.btn_persona, "切换回答人格")
+        self._chips.append(self.btn_persona)
+
+        self.btn_translate = PillButton(chips, "翻译", self._do_translate,
+                                        bg=C["window"], hover=C["panel2"],
+                                        fg=C["dim"], font=(FONT_UI, F(11)),
+                                        padx=S(12), height=S(28), radius=S(14),
+                                        outline=C["border"])
+        self.btn_translate.pack(side="left", padx=(0, S(8)))
+        ToolTip(self.btn_translate, "就地翻译（不打开分析窗口）")
+
+        self.btn_ocr = PillButton(chips, "提取文字", self._do_ocr,
+                                  bg=C["window"], hover=C["panel2"],
+                                  fg=C["dim"], font=(FONT_UI, F(11)),
+                                  padx=S(12), height=S(28), radius=S(14),
+                                  outline=C["border"])
+        self.btn_ocr.pack(side="left", padx=(0, S(8)))
+        self._chips.append(self.btn_ocr)
+        ToolTip(self.btn_ocr, "只识别文字，不分析（Ctrl+O）")
+        self._chips.append(self.btn_translate)
+
+
+        self.btn_close = PillButton(chips, "", self._cancel, bg=C["window"],
+                                    hover=C["panel2"], fg=C["dim"], padx=0,
+                                    height=S(30), radius=S(15), min_width=S(30),
+                                    image=window_glyph("close", S(13)))
+        self.btn_close.pack(side="right", padx=(S(6), 0))
+        ToolTip(self.btn_close, "关闭（Esc）")
+        self.btn_recapture = PillButton(chips, "", self._recapture,
+                                        bg=C["window"], hover=C["panel2"], fg=C["dim"],
+                                        padx=0, height=S(30), radius=S(13),
+                                        min_width=S(30), image=refresh_icon(S(15)))
+        self.btn_recapture.pack(side="right", padx=(S(4), S(8)))
+        ToolTip(self.btn_recapture, "重新框选")
+
+        self.btn_annotate = PillButton(chips, "", self._annotate, bg=C["window"],
+                                       hover=C["panel2"], fg=C["dim"], padx=0,
+                                       height=S(30), radius=S(15), min_width=S(30),
+                                       image=window_glyph("pencil", S(14)))
+        self.btn_longshot = PillButton(chips, "", self._longshot_menu,
+                                       bg=C["window"], hover=C["hover"],
+                                       fg=C["dim"], padx=0, height=S(30),
+                                       radius=S(15), min_width=S(30),
+                                       image=window_glyph("longshot", S(16)))
+        self.btn_longshot.pack(side="right", padx=(S(2), S(2)))
+        ToolTip(self.btn_longshot, "滚动长截图（Ctrl+Shift+L）")
+
+        self.btn_annotate.pack(side="right", padx=(S(2), S(4)))
+        ToolTip(self.btn_annotate, "标注 / 打码（Ctrl+E）")
+        self._chips.append(self.btn_recapture)
+
+        self.field = RoundedField(right, height=S(42), radius=S(13))
+        self.field.pack(fill="x", pady=(S(10), 0))
+        self.entry = self.field.entry
+        self.entry.bind("<Return>", self._on_return)
+        self.field.set_hint("输入你的问题，回车直接分析…")
+        self.pickers = right
+
+        self.bind("<Return>", self._on_return)
+        self.bind("<Control-o>", lambda e: self._ocr_to_clipboard())
+        self.bind("<Control-p>", lambda e: PinWindow(self, self.image))
+        self.bind("<Control-e>", lambda e: self._annotate())
+        self.bind("<Control-Shift-L>", lambda e: self._scroll_capture())
+        self.bind("<Button-1>", self._on_any_click, add="+")
+        self._bind_cancel(self)
+
+        self._apply_persona_style()
+        self._fit(focus=True)
+
+    # ---------------- 尺寸与定位 ----------------
+    def _thumb_click(self, _e=None) -> None:
+        if getattr(self, "_dragging", False):
+            return
+        show_preview(self, self.image, on_close=self._focus)
+
+    def _bind_drag(self, widget) -> None:
+        widget.bind("<ButtonPress-1>", self._drag_start)
+        widget.bind("<B1-Motion>", self._drag_move)
+
+    def _drag_start(self, event) -> None:
+        self._drag_off = (event.x_root - self.winfo_x(),
+                          event.y_root - self.winfo_y())
+        self._dragging = False
+
+    def _drag_move(self, event) -> None:
+        if not self._drag_off:
+            return
+        dx, dy = self._drag_off
+        if not self._moved:
+            if abs(event.x_root - self._drag_off[0] - self.winfo_x()) < 6 and \
+                    abs(event.y_root - self._drag_off[1] - self.winfo_y()) < 6:
+                return
+        self._moved = True
+        self._dragging = True
+        self.geometry(f"+{int(event.x_root - dx)}+{int(event.y_root - dy)}")
+
+    def _fit(self, focus: bool = False) -> None:
+        self.update_idletasks()
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        w = min(max(S(600), self.winfo_reqwidth()), sw - S(40))
+        h = self.winfo_reqheight()
+        if self._moved:
+            x = min(max(S(8), self.winfo_x()), max(S(8), sw - w - S(8)))
+            y = min(max(S(8), self.winfo_y()), max(S(8), sh - h - S(8)))
+        else:
+            x, y = self._position(w, h, self.bbox)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.deiconify()
+        self.lift()
+        self.after(40, self._add_drop_shadow)
+        if focus:
+            self.after(60, self._focus)
+
+    def _make_thumb(self, image) -> "ImageTk.PhotoImage":
+        side = S(58)
+        th = image.copy()
+        th.thumbnail((side * 2, side * 2), Image.LANCZOS)
+        th = th.resize((side, side), Image.LANCZOS).convert("RGB")
+        mask = Image.new("L", (side * 4, side * 4), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, side * 4 - 1, side * 4 - 1),
+                                               S(12) * 4, fill=255)
+        mask = mask.resize((side, side), Image.LANCZOS)
+        base = Image.new("RGB", (side, side), C["window"])
+        base.paste(th, (0, 0), mask)
+        return ImageTk.PhotoImage(base)
+
+    def _position(self, w, h, bbox):
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        if bbox:
+            x1, y1, x2, y2 = bbox
+        else:
+            x1 = y1 = x2 = y2 = sw // 2
+        if self._anchor_center:
+            cx = (x1 + x2) // 2
+            x = cx - w // 2
+        else:
+            x = x1
+        x = max(S(16), min(x, sw - w - S(16)))
+        y = y2 + S(12)
+        if y + h > sh - S(24):
+            y = y1 - h - S(12)
+        y = max(S(16), min(y, sh - h - S(24)))
+        return int(x), int(y)
+
+    def _apply_round_region(self) -> None:
+        size = (self.winfo_width(), self.winfo_height())
+        if size == getattr(self, "_region_size", None):
+            return
+        self._region_size = size
+        try:
+            set_rounded_region(self, S(12))
+        except Exception:
+            pass
+
+    def _add_drop_shadow(self) -> None:
+        """圆角交给 DWM 处理，这样系统会连投影一起画出来。"""
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            enable_custom_shadow(self, radius=S(12), spread=S(14), alpha=110)
+            dark = ctypes.c_int(1 if DARK else 0)
+            DWM.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
+            enable_custom_shadow(self, radius=S(12), spread=S(14), alpha=110)
+            self._apply_round_region()
+        except Exception:
+            log("设置投影失败：\n" + traceback.format_exc())
+
+    def _focus(self) -> None:
+        if not alive(self):
+            return
+        try:
+            force_foreground(self)
+            self.entry.focus_set()
+        except tk.TclError:
+            pass
+
+    def _bind_cancel(self, widget) -> None:
+        for seq in ("<Escape>", "<Button-3>"):
+            widget.bind(seq, self._on_cancel_event)
+        for child in widget.winfo_children():
+            self._bind_cancel(child)
+
+    def _on_cancel_event(self, _e=None):
+        if self._menu is not None:
+            self._close_menu()
+            return "break"
+        self._cancel()
+        return "break"
+
+    def _close_menu(self) -> None:
+        if self._menu is not None:
+            try:
+                self._menu.destroy()
+            except tk.TclError:
+                pass
+            self._menu = None
+
+    def _on_return(self, _e):
+        self._submit(self.entry.get().strip() or self.default_question)
+        return "break"
+
+    def _submit(self, question: str) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        self.on_submit(question)
+
+    # ---------------- 就地 OCR ----------------
+    def _ocr_to_clipboard(self) -> None:
+        if self._busy or self._closed or self.client is None:
+            return
+        self._busy = True
+        self.field.set_hint("正在识别文字…", show=True)
+        self.field.hint.configure(fg=C["dimmer"])
+
+        def work():
+            try:
+                text = self.client.ocr_image(self.image)
+                self.after(0, lambda: self._ocr_done(text))
+            except Exception as exc:  # noqa: BLE001
+                log(traceback.format_exc())
+                msg = f"识别失败：{exc}"
+                self.after(0, lambda: self._ocr_fail(msg))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ocr_done(self, text: str) -> None:
+        self._busy = False
+        if not alive(self):
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.field.set_hint(f"已复制 {len(text)} 字到剪贴板，回车继续，Esc 关闭", show=True)
+
+    def _ocr_fail(self, msg: str) -> None:
+        self._busy = False
+        if not alive(self):
+            return
+        self.field.set_hint(msg, show=True)
+        self.field.hint.configure(fg=C["err"])
+
+    def _do_ocr(self) -> None:
+        if self._busy or self._closed or self.client is None:
+            return
+        self._busy = True
+        for btn in (self.btn_translate, self.btn_ocr):
+            btn.configure(cursor="")
+        self._status_row("正在识别文字…")
+
+        result: dict = {}
+
+        def work():
+            try:
+                result["data"] = self.client.ocr_image(self.image)
+            except Exception as exc:  # noqa: BLE001
+                log(traceback.format_exc())
+                result["err"] = str(exc)
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll_ocr(result)
+
+    def _poll_ocr(self, result: dict) -> None:
+        if not alive(self):
+            return
+        if "data" in result:
+            self._show_ocr(result["data"])
+            return
+        if "err" in result:
+            self._status_row("识别失败：" + result["err"], error=True)
+            return
+        self.after(80, lambda: self._poll_ocr(result))
+
+    def _show_ocr(self, data) -> None:
+        if not alive(self):
+            return
+        self._busy = False
+        if isinstance(data, dict):
+            self._ocr_text = str(data.get("text") or "")
+            self._ocr_formulas = list(data.get("formulas") or [])
+        else:
+            self._ocr_text = str(data or "")
+            self._ocr_formulas = []
+        self.pickers.pack_forget()
+
+        panel = tk.Frame(self.body, bg=C["window"])
+        panel.pack(side="left", fill="both", expand=True)
+        self._bind_drag(panel)
+
+        head = tk.Frame(panel, bg=C["window"])
+        head.pack(fill="x")
+        tk.Label(head, text="识别结果", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(12), "bold")).pack(side="left")
+        tk.Label(head, text=f"　{len(self._ocr_text)} 字", bg=C["window"],
+                 fg=C["dimmer"], font=(FONT_UI, F(11))).pack(side="left")
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self._cancel())
+        copy_head = PillButton(head, "", self._copy_ocr, bg=C["window"],
+                               hover=C["hover"], fg=C["dim"], padx=0,
+                               height=S(24), radius=S(12), min_width=S(28),
+                               image=copy_icon(S(13)))
+        copy_head.pack(side="right", padx=(0, S(6)))
+        ToolTip(copy_head, "复制识别结果")
+
+        tk.Frame(panel, bg=C["hairline"], height=1).pack(fill="x", pady=(S(6), S(8)))
+        box = tk.Text(panel, height=5, bg=C["window"], fg=C["text"], bd=0,
+                      highlightthickness=0, wrap="char", font=(FONT_UI, F(13)),
+                      padx=0, pady=0, cursor="arrow")
+        box.insert("1.0", self._ocr_text or "（没有识别到文字）")
+        box.configure(state="disabled")
+        box.pack(fill="both", expand=True)
+
+        actions = tk.Frame(panel, bg=C["window"])
+        actions.pack(fill="x", pady=(S(12), 0))
+        PillButton(actions, "复制文字", self._copy_ocr, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left",
+                                                                padx=(0, S(8)))
+        PillButton(actions, "继续解释", self._explain, bg=C["panel2"],
+                   hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left")
+        if self._ocr_formulas:
+            PillButton(actions, f"复制 LaTeX（{len(self._ocr_formulas)}）",
+                       self._copy_latex, bg=C["panel2"], hover="#e8ebef",
+                       fg=C["dim"], font=(FONT_UI, F(11)), padx=S(12),
+                       height=S(28), radius=S(13)).pack(side="left",
+                                                         padx=(S(8), 0))
+        self.after(10, self._fit)
+
+    def _copy_latex(self) -> None:
+        if not getattr(self, "_ocr_formulas", None):
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append("\n\n".join(self._ocr_formulas))
+            self.field.set_hint(f"已复制 {len(self._ocr_formulas)} 条公式 LaTeX",
+                                show=True)
+            self.field.hint.configure(fg=C["dimmer"])
+        except tk.TclError:
+            pass
+
+    def _copy_ocr(self) -> None:
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(self._ocr_text or "")
+            self.field.set_hint(f"已复制 {len(self._ocr_text or '')} 字到剪贴板",
+                                show=True)
+            self.field.hint.configure(fg=C["dimmer"])
+        except tk.TclError:
+            pass
+
+    # ---------------- 就地翻译 ----------------
+    def _do_translate(self) -> None:
+        if self._busy or self._closed:
+            return
+        if self.client is None:
+            return
+        self._busy = True
+        for btn in self._chips:
+            btn.configure(cursor="")
+        self.btn_translate.configure(cursor="")
+        self._status_row("正在识别并翻译…")
+
+        def work():
+            try:
+                data = self.client.translate_image(self.image, self._target)
+                self.after(0, lambda: self._show_translation(data))
+            except ApiError as exc:
+                msg = str(exc)
+                self.after(0, lambda: self._status_row("翻译失败：" + msg, error=True))
+            except Exception as exc:  # noqa: BLE001
+                log(traceback.format_exc())
+                msg = f"翻译失败：{exc}"
+                self.after(0, lambda: self._status_row(msg, error=True))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _status_row(self, text: str, error: bool = False) -> None:
+        if not alive(self):
+            return
+        self._busy = False
+        self.field.set_hint(text, show=True)
+        self.entry.delete(0, "end")
+        if error:
+            self.field.hint.configure(fg=C["err"])
+        else:
+            self.field.hint.configure(fg=C["dimmer"])
+
+    def _show_translation(self, data: dict) -> None:
+        if not alive(self):
+            return
+        self._busy = False
+        self._trans = data
+        if self.on_event:
+            self.on_event("translates")
+        self.pickers.pack_forget()
+
+        panel = tk.Frame(self.body, bg=C["window"])
+        panel.pack(side="left", fill="both", expand=True)
+        self._bind_drag(panel)
+
+        head = tk.Frame(panel, bg=C["window"])
+        head.pack(fill="x")
+        tk.Label(head, text="译文", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(12), "bold")).pack(side="left")
+        lang = data.get("lang") or "原文"
+        self._lang_info = tk.Label(head, text=f"　{lang}", bg=C["window"], fg=C["dimmer"],
+                                   font=(FONT_UI, F(11)))
+        self._lang_info.pack(side="left")
+
+        self.btn_lang = PillButton(head, f"译成 {self._target} ▾", self._toggle_lang_menu,
+                                   bg=C["accent_soft"], hover="#dfe6ff", fg=C["accent"],
+                                   font=(FONT_UI, F(11)), padx=S(10), height=S(26),
+                                   radius=S(13))
+        self.btn_lang.pack(side="left", padx=(S(10), 0))
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self._cancel())
+
+        original = data.get("original") or ""
+        if original:
+            shown = original if len(original) <= 220 else original[:220] + "…"
+            tk.Label(panel, text=shown, bg=C["window"], fg=C["dim"],
+                     font=(FONT_UI, F(12)), justify="left", anchor="w",
+                     wraplength=S(520)).pack(fill="x", pady=(S(6), S(8)))
+        tk.Frame(panel, bg=C["hairline"], height=1).pack(fill="x", pady=(0, S(8)))
+
+        self._trans_lbl = tk.Label(panel, text=data.get("translation", ""), bg=C["window"],
+                                   fg=C["text"], font=(FONT_UI, F(15)), justify="left",
+                                   anchor="w", wraplength=S(520))
+        self._trans_lbl.pack(fill="x")
+
+        actions = tk.Frame(panel, bg=C["window"])
+        actions.pack(fill="x", pady=(S(12), 0))
+        PillButton(actions, "复制译文", self._copy_translation, bg=C["panel2"],
+                   hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(11), height=S(28), radius=S(13)).pack(side="left", padx=(0, S(8)))
+        if original:
+            PillButton(actions, "复制原文", self._copy_original, bg=C["panel2"],
+                       hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
+                       padx=S(11), height=S(28), radius=S(13)).pack(side="left", padx=(0, S(8)))
+        PillButton(actions, "继续解释", self._explain, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(13)).pack(side="left")
+
+        self._bind_cancel(self)
+        self._fit()
+
+    def _on_any_click(self, event=None):
+        if self._menu is not None and getattr(event, "widget", None) is not self.btn_lang:
+            self._close_menu()
+        # 无边框窗口有时点一下不激活，导致输入框的光标不出现
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            if USER32.GetForegroundWindow() != hwnd:
+                force_foreground(self)
+        except tk.TclError:
+            pass
+        return None
+
+    def _apply_persona_style(self) -> None:
+        try:
+            if self.persona == "正经":
+                self.btn_persona.set_style(bg=C["window"], hover=C["panel2"],
+                                           fg=C["dim"], outline=C["border"])
+            else:
+                self.btn_persona.set_style(bg=C["accent_soft"], hover="#dfe6ff",
+                                           fg=C["accent"], outline=None)
+        except tk.TclError:
+            pass
+
+    def _pick_persona(self) -> None:
+        popup_menu(self.btn_persona, self.persona_names, self.persona,
+                   self._set_persona)
+
+    def _set_persona(self, name: str) -> None:
+        if not name or name == self.persona:
+            return
+        self.persona = name
+        try:
+            self.btn_persona.itemconfigure(self.btn_persona._text,
+                                           text=f"{name} ▾")
+        except tk.TclError:
+            pass
+        self._apply_persona_style()
+        if self.on_persona:
+            self.on_persona(name)
+
+    def _toggle_lang_menu(self) -> None:
+        if self._menu is not None:
+            try:
+                self._menu.destroy()
+            except tk.TclError:
+                pass
+            self._menu = None
+            return
+        menu = tk.Toplevel(self)
+        menu.overrideredirect(True)
+        menu.attributes("-topmost", True)
+        menu.configure(bg=C["border"])
+        card = tk.Frame(menu, bg=C["window"])
+        card.pack(padx=1, pady=1)
+        for name in self.LANGS:
+            active = name == self._target
+            PillButton(card, name, lambda n=name: self._pick_lang(n),
+                       bg=C["accent_soft"] if active else C["window"],
+                       hover="#dfe6ff" if active else C["hover"],
+                       fg=C["accent"] if active else C["dim"],
+                       font=(FONT_UI, F(11)), padx=S(12), height=S(28),
+                       radius=S(14), min_width=S(132)).pack(fill="x", padx=S(4), pady=S(2))
+        menu.update_idletasks()
+        x = self.btn_lang.winfo_rootx()
+        y = self.btn_lang.winfo_rooty() + self.btn_lang.winfo_height() + S(4)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = menu.winfo_reqwidth(), menu.winfo_reqheight()
+        x = max(S(8), min(x, sw - w - S(8)))
+        if y + h > sh - S(8):
+            y = self.btn_lang.winfo_rooty() - h - S(4)
+        menu.geometry(f"{w}x{h}+{int(x)}+{int(y)}")
+        menu.deiconify()
+        menu.lift()
+        menu.after(20, lambda: apply_popup_chrome(menu))
+        self._menu = menu
+
+    def _pick_lang(self, name: str) -> None:
+        if self._menu is not None:
+            try:
+                self._menu.destroy()
+            except tk.TclError:
+                pass
+            self._menu = None
+        if name == self._target:
+            return
+        self._target = name
+        try:
+            self.btn_lang._text  # noqa: B018
+            self.btn_lang.itemconfigure(self.btn_lang._text, text=f"译成 {name} ▾")
+        except tk.TclError:
+            pass
+        if self.on_target:
+            self.on_target(name)
+        self._retranslate()
+
+    def _retranslate(self) -> None:
+        if self.client is None or self._busy:
+            return
+        self._busy = True
+        try:
+            self._trans_lbl.configure(text="翻译中…", fg=C["dimmer"])
+        except tk.TclError:
+            return
+
+        def work():
+            try:
+                data = self.client.translate_image(self.image, self._target)
+                self.after(0, lambda: self._apply_retranslation(data))
+            except Exception as exc:  # noqa: BLE001
+                log(traceback.format_exc())
+                self.after(0, lambda: self._trans_lbl.configure(text=f"翻译失败：{exc}",
+                                                               fg=C["err"]))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_retranslation(self, data: dict) -> None:
+        if not alive(self):
+            return
+        self._busy = False
+        self._trans = data
+        try:
+            self._lang_info.configure(text=f"　{data.get('lang') or '原文'}")
+            self._trans_lbl.configure(text=data.get("translation", ""), fg=C["text"])
+        except tk.TclError:
+            return
+        self._fit()
+
+    def _copy_translation(self) -> None:
+        text = (self._trans or {}).get("translation", "")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+
+    def _copy_original(self) -> None:
+        text = (self._trans or {}).get("original", "")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+
+    def _explain(self) -> None:
+        if self._closed or self.on_explain is None:
+            return
+        self._closed = True
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        self.on_explain("请结合这张截图进一步解释：它的背景、出处、可能的问题或相关知识点。")
+
+    def _annotate(self) -> None:
+        if getattr(self, "_annotator", None) is not None:
+            try:
+                self._annotator.lift()
+            except tk.TclError:
+                self._annotator = None
+            return
+        self._annotator = AnnotateWindow(self, self.image, self._apply_annotation)
+
+    def _apply_annotation(self, image) -> None:
+        self._annotator = None
+        self.image = image
+        try:
+            self._thumb_photo = self._make_thumb(image)
+            cv = getattr(self, "_thumb_canvas", None)
+            if cv is not None:
+                cv.delete("all")
+                cv.create_image(S(29), S(29), image=self._thumb_photo)
+            self.field.set_hint("已应用标注，回车发送", show=True)
+        except Exception:
+            log(traceback.format_exc())
+
+    def _longshot_menu(self) -> None:
+        """点长截图按钮：先选截多少屏。"""
+        names = ["3 屏", "6 屏", "8 屏", "到底为止"]
+        frames = [3, 6, 8, 24]
+        cur = int(self.cfg.get("longshot_max", 8) or 8)
+        try:
+            idx = frames.index(cur)
+        except ValueError:
+            idx = 2
+        popup_menu(self.btn_longshot, names, names[idx], self._pick_longshot)
+
+    def _pick_longshot(self, name: str) -> None:
+        mapping = {"3 屏": 3, "6 屏": 6, "8 屏": 8, "到底为止": 24}
+        self.cfg["longshot_max"] = mapping.get(name, 8)
+        self._scroll_capture()
+
+    def _scroll_capture(self) -> None:
+        """把当前选区当作可滚动区域，自动滚动拼接长截图。"""
+        if getattr(self, "_scrolling", False):
+            return
+        self._scrolling = True
+        self.field.set_hint("正在滚动截图…", show=True)
+        bbox = self.bbox
+        try:
+            self.withdraw()
+        except tk.TclError:
+            pass
+
+        result: dict = {}
+        frames = int(self.cfg.get("longshot_max", 8) or 8)
+
+        def work():
+            try:
+                result["shot"] = scroll_capture(bbox, max_frames=frames)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+                result["shot"] = None
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll_scroll(result)
+
+    def _poll_scroll(self, result: dict) -> None:
+        if not alive(self):
+            return
+        if "shot" in result:
+            self._scroll_done(result["shot"])
+            return
+        self.after(120, lambda: self._poll_scroll(result))
+
+    def _scroll_done(self, shot) -> None:
+        self._scrolling = False
+        try:
+            self.deiconify()
+            self.lift()
+        except tk.TclError:
+            return
+        if shot is None:
+            self.field.set_hint("长截图失败，换个区域再试", show=True)
+            self.field.hint.configure(fg=C["err"])
+            return
+        self.image = shot
+        try:
+            self._thumb_photo = self._make_thumb(shot)
+            cv = getattr(self, "_thumb_canvas", None)
+            if cv is not None:
+                cv.delete("all")
+                cv.create_image(S(29), S(29), image=self._thumb_photo)
+        except Exception:
+            log(traceback.format_exc())
+        self.field.set_hint(f"长截图完成：{shot.width}×{shot.height}", show=True)
+
+    def _recapture(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        if self.on_recapture:
+            self.on_recapture()
+
+    def _cancel(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        self.on_cancel()
+
+
+class SelToolbar(tk.Toplevel):
+    """选中文字后浮出的小工具条：引用 / 复制。"""
+
+    def __init__(self, master, on_quote, on_copy):
+        super().__init__(master)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+        self._chromed = False
+
+        card = tk.Frame(self, bg=C["window"])
+        card.pack(fill="both", expand=True)
+        row = tk.Frame(card, bg=C["window"])
+        row.pack(padx=S(6), pady=S(5))
+
+        PillButton(row, "引用", on_quote, bg=C["window"], hover=C["hover"],
+                   fg=C["dim"], font=(FONT_UI, F(12)), padx=S(12),
+                   height=S(30), radius=S(14)).pack(side="left", padx=(0, S(2)))
+        tk.Frame(row, bg=C["hairline"], width=1, height=S(16)).pack(
+            side="left", padx=S(4), pady=S(7))
+        PillButton(row, "复制", on_copy, bg=C["window"], hover=C["hover"],
+                   fg=C["dim"], font=(FONT_UI, F(12)), padx=S(12),
+                   height=S(30), radius=S(14)).pack(side="left")
+
+    def show_at(self, x: int, y: int) -> None:
+        if not self._chromed:
+            self._chromed = True
+            self.after(20, lambda: apply_popup_chrome(self))
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        px = max(S(8), min(x - w // 2, sw - w - S(8)))
+        py = y - h - S(10)
+        if py < S(8):
+            py = y + S(16)
+        self.geometry(f"{w}x{h}+{int(px)}+{int(py)}")
+        self.deiconify()
+        self.lift()
+
+    def hide(self) -> None:
+        try:
+            self.withdraw()
+        except tk.TclError:
+            pass
+
+
+_BADGE_CACHE = {}
+
+
+def close_badge(size: int, hot: bool = False) -> "ImageTk.PhotoImage":
+    key = ("badge", size, hot)
+    hit = _BADGE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    S = size * ss
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    ring = (232, 234, 238, 255)
+    d.ellipse((0, 0, S - 1, S - 1), fill=(255, 255, 255, 255), outline=ring,
+              width=max(1, S // 16))
+    pad = S * 0.30
+    width = max(2, int(S * 0.085))
+    col = (226, 74, 74, 255) if hot else (128, 133, 140, 255)
+    d.line((pad, pad, S - pad, S - pad), fill=col, width=width)
+    d.line((pad, S - pad, S - pad, pad), fill=col, width=width)
+    img = img.resize((size, size), Image.LANCZOS)
+    photo = ImageTk.PhotoImage(img)
+    _BADGE_CACHE[key] = photo
+    return photo
+
+
+class QuoteBar(tk.Canvas):
+    """输入框上方的引用条：左侧竖线 + 一行引文 + 关闭。"""
+
+    def __init__(self, master, on_clear):
+        super().__init__(master, height=S(32), bg=C["window"], highlightthickness=0, bd=0)
+        self.text = ""
+        self.on_clear = on_clear
+        self._photo = None
+        self._font = tkfont.Font(family=FONT_UI, size=F(12))
+        self.bind("<Configure>", lambda e: self._draw())
+
+    def set_text(self, text: str) -> None:
+        self.text = text
+        self._draw()
+
+    def _fit(self, limit: int) -> str:
+        if self._font.measure(self.text) <= limit:
+            return self.text
+        cut = self.text
+        while cut and self._font.measure(cut + "…") > limit:
+            cut = cut[:-1]
+        return cut + "…"
+
+    def _draw(self) -> None:
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        if w <= 2:
+            return
+        self.delete("all")
+        self._photo = rounded_photo(w, h, S(13), C["subtle"], C["border"])
+        self.create_image(0, 0, image=self._photo, anchor="nw")
+        self.create_rectangle(S(10), S(8), S(13), h - S(8), fill=C["accent"], outline="")
+        self.create_text(S(22), h // 2, anchor="w", fill=C["dim"], font=self._font,
+                         text=self._fit(max(S(40), w - S(56))))
+        self.create_text(w - S(16), h // 2, text="✕", anchor="center",
+                         fill=C["dimmer"], font=(FONT_UI, F(12)), tags="qclose")
+        self.tag_bind("qclose", "<Button-1>", lambda e: self.on_clear())
+
+
+SENSITIVE_RULES = (
+    ("API 密钥", r"\bsk-[A-Za-z0-9_\-]{16,}"),
+    ("邮箱", r"[\w.+-]+@[\w-]+\.[\w.]{2,}"),
+    ("手机号", r"\b1[3-9]\d{9}\b"),
+    ("身份证", r"\b\d{17}[\dXx]\b"),
+    ("银行卡", r"\b\d{16,19}\b"),
+)
+
+
+def sensitive_hits(text: str) -> list:
+    hits = []
+    for name, pattern in SENSITIVE_RULES:
+        m = re.search(pattern, text or "")
+        if m:
+            hits.append(name)
+    return hits
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_NAME = "SnapAsk"
+
+
+def _startup_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    py = sys.executable
+    pyw = py.replace("python.exe", "pythonw.exe")
+    if Path(pyw).exists():
+        py = pyw
+    return f'"{py}" "{BASE_DIR / "ask_screen.py"}"'
+
+
+def startup_enabled() -> bool:
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, STARTUP_NAME)
+        return True
+    except Exception:
+        return False
+
+
+def set_startup(on: bool) -> bool:
+    """写入/删除 HKCU Run 项，返回是否成功。"""
+    try:
+        import winreg
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                                winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, STARTUP_NAME, 0, winreg.REG_SZ,
+                                  _startup_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, STARTUP_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception:
+        log("设置开机自启失败：\n" + traceback.format_exc())
+        return False
+
+
+HISTORY_PATH = BASE_DIR / "history.jsonl"
+
+
+def _thumb_b64(image) -> str:
+    """把截图缩成小 JPEG 存进历史，控制文件体积。"""
+    try:
+        import base64
+        import io
+        im = image.copy()
+        im.thumbnail((160, 160), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=62)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
+def _thumb_from_b64(data: str):
+    try:
+        import base64
+        import io
+        raw = base64.b64decode(data)
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception:
+        return None
+
+
+def history_append(record: dict) -> None:
+    try:
+        import json as _json
+        with open(HISTORY_PATH, "a", encoding="utf-8") as f:
+            f.write(_json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        log("写历史失败：\n" + traceback.format_exc())
+
+
+def history_load(limit: int = 400) -> list:
+    out = []
+    try:
+        import json as _json
+        if HISTORY_PATH.exists():
+            with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        out.append(_json.loads(line))
+                    except Exception:
+                        continue
+    except Exception:
+        log("读历史失败：\n" + traceback.format_exc())
+    return out[-limit:][::-1]
+
+
+STATS_PATH = BASE_DIR / "stats.json"
+
+ACHIEVEMENTS = (
+    ("first_capture", "初次相遇", "完成第一次截图提问", lambda s: s.get("captures", 0) >= 1),
+    ("capture_10", "手熟了", "累计截图 10 次", lambda s: s.get("captures", 0) >= 10),
+    ("capture_100", "百图斩", "累计截图 100 次", lambda s: s.get("captures", 0) >= 100),
+    ("translate_50", "翻译官", "累计翻译 50 次", lambda s: s.get("translates", 0) >= 50),
+    ("export_10", "出口成章", "累计导出 10 次", lambda s: s.get("exports", 0) >= 10),
+    ("pin_first", "钉图高手", "第一次把截图钉在屏幕上", lambda s: s.get("pins", 0) >= 1),
+    ("streak_7", "七日不断", "连续使用 7 天", lambda s: s.get("streak", 0) >= 7),
+)
+
+
+class Stats:
+    """本地统计与成就，只写 stats.json，不联网。"""
+
+    def __init__(self):
+        self.data = {"captures": 0, "translates": 0, "exports": 0, "pins": 0,
+                     "days": [], "streak": 0, "unlocked": []}
+        try:
+            if STATS_PATH.exists():
+                self.data.update(json.loads(STATS_PATH.read_text(encoding="utf-8")))
+        except Exception:
+            log(traceback.format_exc())
+        self._touch_day()
+
+    def _touch_day(self) -> None:
+        today = time.strftime("%Y-%m-%d")
+        days = self.data.setdefault("days", [])
+        if today in days:
+            self.save()
+            return
+        days.append(today)
+        days.sort()
+        streak, best = 0, 0
+        prev = None
+        for d in days:
+            try:
+                cur = time.mktime(time.strptime(d, "%Y-%m-%d"))
+            except Exception:
+                continue
+            if prev is not None and cur - prev <= 86400 * 1.5:
+                streak += 1
+            else:
+                streak = 1
+            best = max(best, streak)
+            prev = cur
+        self.data["streak"] = best
+        self.save()
+
+    def bump(self, key: str) -> list:
+        self.data[key] = int(self.data.get(key, 0)) + 1
+        self.save()
+        return self.check()
+
+    def save(self) -> None:
+        try:
+            STATS_PATH.write_text(json.dumps(self.data, ensure_ascii=False, indent=2),
+                                  encoding="utf-8")
+        except Exception:
+            log(traceback.format_exc())
+
+    def check(self) -> list:
+        unlocked = set(self.data.get("unlocked") or [])
+        newly = []
+        for key, title, desc, cond in ACHIEVEMENTS:
+            if key in unlocked:
+                continue
+            try:
+                if cond(self.data):
+                    unlocked.add(key)
+                    newly.append(f"🏆 {title} · {desc}")
+            except Exception:
+                continue
+        if newly:
+            self.data["unlocked"] = sorted(unlocked)
+            self.save()
+        return newly
+
+
+def work_area() -> tuple:
+    """任务栏之外的可视区域。"""
+    r = ctypes.wintypes.RECT()
+    try:
+        if USER32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):
+            return r.left, r.top, r.right - r.left, r.bottom - r.top
+    except Exception:
+        pass
+    return 0, 0, 1280, 720
+
+
+class ResultWindow(tk.Toplevel):
+    """截图分析窗口：原生标题栏（最小化/最大化/缩放）+ Harness 视觉。"""
+
+    D_W, D_H = 940, 700
+
+    def __init__(self, master, app, image: Image.Image, cfg: dict, client: DeepSeekClient,
+                 bbox=None, question: str | None = None):
+        super().__init__(master)
+        self.app = app
+        self.cfg = cfg
+        self.client = client
+        self.image = image
+        self.images = [image]
+        self.pending: list[Image.Image] = []
+        self._thumb_cache: dict[int, "ImageTk.PhotoImage"] = {}
+        self.bbox = bbox
+        self.question = (question or app.initial_prompt).strip()
+        self.messages: list[dict] = []
+        self.doc = ""
+        self.cancel = threading.Event()
+        self.busy = False
+        self._pending: list[str] = []
+        self._lock = threading.Lock()
+        self._started = 0.0
+        self._usage = {}
+        self._dots = 0
+        self._tick = None
+        self._geo_job = None
+        self._live_job = None
+        self._sound_t = 0.0
+
+        self.withdraw()
+        self.title("截问 SnapAsk")
+        self.configure(bg=C["window"])
+        self._borderless = bool(cfg.get("custom_chrome", True))
+        self._maxed = False
+        self._restore_geom = ""
+        self._win_off = None
+        self._res = None
+        self._minimizing = False
+        if self._borderless:
+            self.overrideredirect(True)
+        self.minsize(S(640), S(440))
+        self.resizable(True, True)
+        try:
+            self._icon = ImageTk.PhotoImage(make_app_icon(64))
+            self.iconphoto(True, self._icon)
+        except tk.TclError:
+            pass
+
+        self._build()
+        if self._borderless:
+            self.after(40, self._apply_borderless_chrome)
+            self.bind("<Map>", self._on_map, add="+")
+        self._place(bbox)
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+        if not getattr(self, "_borderless", False):
+            self.after(60, lambda: set_native_chrome(self))
+
+        self.bind("<Configure>", self._on_configure)
+        self.after(60, self._flush_loop)
+        self._start_turn(self.question, [self.image], first=True)
+
+    # ---------------- 布局 ----------------
+    def _build(self) -> None:
+        if self._borderless:
+            holder = tk.Frame(self, bg=C["window"], highlightthickness=1,
+                              highlightbackground=C["border"])
+            holder.pack(fill="both", expand=True)
+            card = tk.Frame(holder, bg=C["window"])
+            card.pack(fill="both", expand=True)
+        else:
+            card = tk.Frame(self, bg=C["window"])
+            card.pack(fill="both", expand=True)
+        self._card = card
+        if self._borderless:
+            self._build_titlebar(card)
+
+        # ---- 工具条 ----
+        bar = tk.Frame(card, bg=C["window"], height=S(52))
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+
+        self.status_dot = tk.Canvas(bar, width=S(14), height=S(14), bg=C["window"],
+                                    highlightthickness=0)
+        self.status_dot.pack(side="left", padx=(S(26), 0))
+        self._dot_item = self.status_dot.create_oval(S(3), S(3), S(11), S(11),
+                                                     fill=C["accent"], outline="")
+
+        self.status_lbl = tk.Label(bar, text="正在分析", bg=C["window"], fg=C["dimmer"],
+                                   font=(FONT_UI, F(12)), anchor="w")
+        self.status_lbl.pack(side="left", padx=(S(9), 0))
+
+        self.btn_settings = PillButton(bar, "", self._open_settings, bg=C["window"],
+                                       hover=C["hover"], fg=C["dim"], padx=0,
+                                       height=S(32), radius=S(16), min_width=S(32),
+                                       image=window_glyph("gear", S(17)))
+        self.btn_settings.pack(side="right", padx=(0, S(16)))
+        ToolTip(self.btn_settings, "设置")
+
+        self.btn_copy = PillButton(bar, "", self.copy_all, bg=C["window"],
+                                   hover=C["hover"], fg=C["dim"], padx=0,
+                                   height=S(32), radius=S(16), min_width=S(32),
+                                   image=copy_icon(S(17)))
+        self.btn_copy.pack(side="right", padx=(0, S(6)))
+        ToolTip(self.btn_copy, "复制全文")
+
+        self.btn_stop = PillButton(bar, "", self.stop_generation, bg=C["window"],
+                                   hover=C["panel2"], fg=C["err"], padx=0,
+                                   height=S(32), radius=S(16), min_width=S(32),
+                                   image=window_glyph("stop", S(11)))
+        ToolTip(self.btn_stop, "停止生成")
+        self.btn_stop.pack_forget()
+
+        self.btn_history = PillButton(bar, "", self._open_history,
+                                       bg=C["window"], hover=C["hover"],
+                                       fg=C["dim"], padx=0, height=S(32),
+                                       radius=S(16), min_width=S(32),
+                                       image=window_glyph("history", S(16)))
+        self.btn_history.pack(side="right", padx=(0, S(4)))
+        ToolTip(self.btn_history, "对话历史（Ctrl+H）")
+
+        self.model_lbl = tk.Label(bar, text=self.client.model, bg=C["window"],
+                                  fg=C["dimmer"], font=(FONT_UI, F(11)))
+        self.model_lbl.pack(side="right", padx=(S(4), S(12)))
+        ToolTip(self.model_lbl, "当前模型（在设置里切换）")
+        self._models = [m for m in (self.cfg.get("models") or []) if m] or \
+            [self.client.model]
+        self._menu = None
+        threading.Thread(target=self._load_models, daemon=True).start()
+
+        tk.Frame(card, bg=C["hairline"], height=1).pack(fill="x")
+
+        # ---- 底部（先占位） ----
+        tk.Frame(card, bg=C["hairline"], height=1).pack(side="bottom", fill="x")
+        foot = tk.Frame(card, bg=C["window"])
+        foot.pack(side="bottom", fill="x")
+
+        self.quote_text = ""
+        self.quote_bar = QuoteBar(foot, self._clear_quote)
+
+        self.btn_add = PillButton(foot, "", self._attach_capture, bg=C["window"],
+                                  hover=C["hover"], fg=C["dim"], padx=0,
+                                  height=S(32), radius=S(16), min_width=S(32),
+                                  image=window_glyph("plus", S(15)))
+        self.btn_add.pack(side="left", padx=(S(18), S(2)), pady=S(16))
+        ToolTip(self.btn_add, "再加一张截图（F2）")
+
+        self.thumbs = tk.Frame(foot, bg=C["window"])
+        self.thumbs.pack(side="left", padx=(S(2), S(8)), pady=S(13))
+        self._render_thumbs()
+
+        self.field = RoundedField(foot, height=S(40), radius=S(13))
+        self.field.pack(side="left", fill="x", expand=True, pady=S(12),
+                        padx=(0, S(64)))
+        self.entry = self.field.entry
+        self.entry.bind("<Return>", self._on_entry_return)
+        self.entry.bind("<FocusIn>", self._entry_in)
+        self.entry.bind("<FocusOut>", self._entry_out)
+        self._placeholder = "继续追问…"
+        self.field.set_hint(self._placeholder)
+        self.entry.bind("<KeyRelease>", self._sync_hint)
+
+        self.send = SendButton(foot, self._send_followup, size=S(36))
+        self.send.place(relx=1.0, rely=0.5, anchor="e", x=-S(18))
+
+        # ---- 正文 ----
+        self.view = MarkdownView(card)
+        self.view.pack(fill="both", expand=True)
+        if self._borderless:
+            self.after(80, lambda: self._build_resize_grips(card))
+
+        self._selbar = SelToolbar(self, self._quote_selection, self.copy_selection)
+        self._sel_text = ""
+        self.view.text.bind("<ButtonPress-1>", lambda e: self._selbar.hide(), add="+")
+        self.view.text.bind("<ButtonRelease-1>", self._on_text_release, add="+")
+        self.view.text.bind("<MouseWheel>", lambda e: self._selbar.hide(), add="+")
+        self.bind("<Configure>", self._on_win_configure, add="+")
+
+        self.bind("<Key>", lambda e: self._selbar.hide(), add="+")
+        self.bind("<Escape>", lambda e: self.close())
+        self.bind("<Control-c>", lambda e: self.copy_selection())
+        self.bind("<Control-Return>", lambda e: self._send_followup())
+        self.bind("<F5>", lambda e: self.regenerate())
+        self.bind("<F2>", lambda e: self._attach_capture())
+        self.bind("<Control-s>", lambda e: self.export_markdown())
+        self.bind("<Control-Shift-S>", lambda e: self.export_card())
+        self.bind("<Control-h>", lambda e: self._open_history())
+        self.bind("<Control-p>", lambda e: self._pin_image())
+        self.bind("<Return>", lambda e: self._send_followup())
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _load_models(self) -> None:
+        ids = self.client.list_models()
+        if ids:
+            merged = []
+            for name in [self.client.model] + ids:
+                if name not in merged:
+                    merged.append(name)
+            self._models = merged
+
+    # ---------------- 无边框标题栏 ----------------
+    def _build_titlebar(self, parent) -> None:
+        bar = tk.Frame(parent, bg=C["window"], height=S(36))
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        try:
+            self._title_icon = ImageTk.PhotoImage(make_app_icon(S(16)))
+            icon = tk.Label(bar, image=self._title_icon, bg=C["window"])
+            icon.pack(side="left", padx=(S(14), S(7)))
+        except Exception:
+            icon = tk.Frame(bar, bg=C["window"], height=1)
+            icon.pack(side="left")
+        title = tk.Label(bar, text=APP_NAME, bg=C["window"], fg=C["dim"],
+                         font=(FONT_UI, F(12)))
+        title.pack(side="left")
+
+        for kind, cmd in (("close", self.close), ("max", self._toggle_max),
+                          ("min", self._minimize)):
+            btn = PillButton(bar, "", cmd, bg=C["window"], hover=C["hover"],
+                             fg=C["dim"], padx=0, height=S(26), radius=S(14),
+                             min_width=S(30), image=window_glyph(kind, S(12)))
+            btn.pack(side="right", padx=(S(2), S(6)), pady=S(5))
+            ToolTip(btn, {"close": "关闭（Esc）", "max": "最大化 / 还原",
+                          "min": "最小化"}[kind])
+
+        for widget in (bar, icon, title):
+            widget.bind("<ButtonPress-1>", self._win_drag_start)
+            widget.bind("<B1-Motion>", self._win_drag_move)
+            widget.bind("<Double-Button-1>", lambda e: self._toggle_max())
+
+    def _build_resize_grips(self, parent) -> None:
+        def strip(place_kw, cursor, mode):
+            f = tk.Frame(parent, bg=C["window"], cursor=cursor)
+            f.place(**place_kw)
+            f.bind("<ButtonPress-1>", lambda e: self._resize_start(e, mode))
+            f.bind("<B1-Motion>", self._resize_move)
+            f.bind("<ButtonRelease-1>", lambda e: self._save_geometry())
+            f.lift()
+
+        strip({"relx": 1.0, "y": S(36), "anchor": "ne", "relheight": 1.0,
+               "height": -S(36) - S(8), "width": S(6)}, "size_we", "w")
+        strip({"x": 0, "rely": 1.0, "anchor": "sw", "relwidth": 1.0,
+               "width": -S(8), "height": S(6)}, "size_ns", "h")
+        strip({"relx": 1.0, "rely": 1.0, "anchor": "se",
+               "width": S(22), "height": S(22)}, "size_nw_se", "both")
+
+    def _apply_borderless_chrome(self) -> None:
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            ex = USER32.GetWindowLongW(hwnd, -20)
+            USER32.SetWindowLongW(hwnd, -20, ex | 0x00040000)  # WS_EX_APPWINDOW
+            USER32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
+            dark = ctypes.c_int(1 if DARK else 0)
+            DWM.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
+            if DARK:
+                try:
+                    backdrop = ctypes.c_int(2)      # DWMSBT_MAINWINDOW (Mica)
+                    DWM.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), 4)
+                except Exception:
+                    pass
+            enable_custom_shadow(self, radius=S(12), spread=S(16), alpha=120)
+            self._apply_round_region()
+            self.bind("<Configure>", lambda e: self._apply_round_region(), add="+")
+        except Exception:
+            log("无边框窗口设置失败：\n" + traceback.format_exc())
+
+    def _apply_round_region(self) -> None:
+        size = (self.winfo_width(), self.winfo_height())
+        if size == getattr(self, "_region_size", None):
+            return
+        self._region_size = size
+        try:
+            set_rounded_region(self, S(12))
+        except Exception:
+            pass
+
+    def _on_map(self, event=None) -> None:
+        if not self._borderless:
+            return
+        if self._minimizing:
+            self.after(80, self._finish_restore)
+
+    def _finish_restore(self) -> None:
+        self._minimizing = False
+        try:
+            self.overrideredirect(True)
+        except tk.TclError:
+            return
+        for delay in (40, 200, 500):
+            self.after(delay, self._apply_borderless_chrome)
+
+    def _win_drag_start(self, event) -> None:
+        self._win_off = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
+
+    def _win_drag_move(self, event) -> None:
+        if not self._win_off:
+            return
+        dx, dy = self._win_off
+        self.geometry(f"+{int(event.x_root - dx)}+{int(event.y_root - dy)}")
+
+    def _resize_start(self, event, mode: str = "both") -> None:
+        self._res = (event.x_root, event.y_root, self.winfo_width(),
+                     self.winfo_height(), mode)
+
+    def _resize_move(self, event) -> None:
+        if not self._res:
+            return
+        x0, y0, w0, h0, mode = self._res
+        w, h = w0, h0
+        if mode in ("both", "w"):
+            w = max(S(640), w0 + (event.x_root - x0))
+        if mode in ("both", "h"):
+            h = max(S(440), h0 + (event.y_root - y0))
+        self.geometry(f"{int(w)}x{int(h)}")
+
+    def _toggle_max(self) -> None:
+        if not self._borderless:
+            self.state("normal" if self.state() == "zoomed" else "zoomed")
+            return
+        if self._maxed:
+            if self._restore_geom:
+                self.geometry(self._restore_geom)
+            self._maxed = False
+        else:
+            self._restore_geom = self.geometry()
+            x, y, w, h = work_area()
+            self.geometry(f"{w}x{h}+{x}+{y}")
+            self._maxed = True
+
+    def _minimize(self) -> None:
+        if not self._borderless:
+            self.iconify()
+            return
+        try:
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            USER32.SendMessageW(hwnd, 0x0112, 0xF020, 0)
+        except Exception:
+            log("最小化失败：\n" + traceback.format_exc())
+
+    # ---------------- 自适应尺寸 ----------------
+    def _content_height(self):
+        try:
+            text = self.view.text
+            n = text.count("1.0", "end-1c", "displaylines")
+            if isinstance(n, tuple):
+                n = n[0]
+            n = int(n)
+            info = text.dlineinfo("1.0")
+            line_h = info[3] if info else S(24)
+        except Exception:
+            return None
+        if n <= 0:
+            return None
+        chrome = S(36 + 52 + 1 + 96)
+        return chrome + int(n * line_h) + S(16)
+
+    def _live_fit(self) -> None:
+        self._live_job = None
+        if self._maxed or not self.cfg.get("auto_fit", True) or not self.busy:
+            return
+        need = self._content_height()
+        if need is None:
+            return
+        wa_x, wa_y, wa_w, wa_h = work_area()
+        target = min(need, wa_h - S(40))
+        cur = self.winfo_height()
+        if target > cur + S(24):
+            y = self.winfo_y()
+            if y + target > wa_y + wa_h - S(20):
+                y = max(wa_y + S(10), wa_y + wa_h - S(20) - target)
+            self.geometry(f"{self.winfo_width()}x{int(target)}+{self.winfo_x()}+{int(y)}")
+
+    def _schedule_live_fit(self) -> None:
+        if self._live_job is None:
+            self._live_job = self.after(350, self._live_fit)
+
+    def _fit_to_content(self) -> None:
+        if not self.cfg.get("auto_fit", True) or self._maxed:
+            return
+        need = self._content_height()
+        if need is None:
+            return
+        wa_x, wa_y, wa_w, wa_h = work_area()
+        h = max(S(440), min(need, wa_h - S(60)))
+        w = self.winfo_width()
+        x, y = self.winfo_x(), self.winfo_y()
+        if y + h > wa_y + wa_h - S(20):
+            y = max(wa_y + S(10), wa_y + wa_h - S(20) - h)
+        if abs(h - self.winfo_height()) > S(12):
+            self.geometry(f"{w}x{int(h)}+{x}+{int(y)}")
+
+    # ---------------- 动作入口 ----------------
+    def _open_history(self) -> None:
+        HistoryWindow(self, self.app)
+
+    def _open_settings(self) -> None:
+        SettingsWindow(self, self.app)
+
+    def _pin_image(self) -> None:
+        try:
+            img = self.images[-1]
+        except IndexError:
+            return
+        PinWindow(self, img)
+        self.app._stats_event("pins")
+        self.app.toast("已贴到屏幕 · 右键或 Esc 关闭")
+
+    def export_markdown(self) -> None:
+        if not self.doc.strip():
+            self.app.toast("还没有内容可以导出")
+            return
+        try:
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            out = Path.home() / "Desktop" / f"截问_{ts}.md"
+            head = f"# 截问 SnapAsk · {time.strftime('%Y-%m-%d %H:%M')}\n\n"
+            out.write_text(head + self.doc, encoding="utf-8")
+            self.app._stats_event("exports")
+            self.app.toast(f"已导出 {out.name}")
+        except Exception as exc:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.app.toast(f"导出失败：{exc}")
+
+    def export_card(self) -> None:
+        text = self._plain_answer()
+        if not text.strip():
+            self.app.toast("还没有内容可以导出")
+            return
+        try:
+            W = S(760)
+            pad = S(36)
+            f_body = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", S(15))
+            f_bold = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc", S(19))
+            f_small = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", S(11))
+            max_w = W - pad * 2
+
+            lines = []
+            for raw in text.split("\n"):
+                if not raw:
+                    lines.append("")
+                    continue
+                cur = ""
+                for ch in raw:
+                    if f_body.getlength(cur + ch) > max_w:
+                        lines.append(cur)
+                        cur = ch
+                    else:
+                        cur += ch
+                lines.append(cur)
+            lh = int(S(15) * 1.55)
+            H = pad * 2 + S(30) + S(22) + len(lines) * lh + S(30)
+
+            card = Image.new("RGB", (W, H), "#ffffff")
+            d = ImageDraw.Draw(card)
+            d.text((pad, pad), "截问 SnapAsk", font=f_bold, fill="#0f1115")
+            stamp = time.strftime("%Y-%m-%d %H:%M")
+            d.text((W - pad - f_small.getlength(stamp), pad + S(8)), stamp,
+                   font=f_small, fill="#adb2b8")
+            y = pad + S(30)
+            q = (self.question or "").strip()
+            if q:
+                qline = q if len(q) <= 42 else q[:42] + "…"
+                d.text((pad, y), qline, font=f_body, fill="#61666b")
+                y += S(22)
+            d.line((pad, y + S(6), W - pad, y + S(6)), fill="#f0f1f3", width=1)
+            y += S(18)
+            for line in lines:
+                d.text((pad, y), line, font=f_body, fill="#0f1115")
+                y += lh
+
+            margin = S(40)
+            r = S(18)
+            canvas = Image.new("RGB", (W + margin * 2, H + margin * 2), "#eef0f4")
+            shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+            sd = ImageDraw.Draw(shadow)
+            sd.rounded_rectangle((margin + S(2), margin + S(6),
+                                  margin + W + S(2), margin + H + S(6)),
+                                 radius=r, fill=(15, 17, 21, 60))
+            shadow = shadow.filter(ImageFilter.GaussianBlur(S(7)))
+            canvas = Image.alpha_composite(canvas.convert("RGBA"), shadow)
+            mask = Image.new("L", (W, H), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, W - 1, H - 1), radius=r,
+                                                   fill=255)
+            canvas.paste(card, (margin, margin), mask)
+            out = Path.home() / "Desktop" / f"截问卡片_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            canvas.convert("RGB").save(out)
+            self.app._stats_event("exports")
+            self.app.toast(f"已导出卡片 {out.name}")
+        except Exception as exc:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.app.toast(f"导出卡片失败：{exc}")
+
+    def _thumb_photo(self, image: Image.Image) -> "ImageTk.PhotoImage":
+        key = id(image)
+        hit = self._thumb_cache.get(key)
+        if hit is not None:
+            return hit
+        side = S(38)
+        th = image.copy()
+        th.thumbnail((side * 2, side * 2), Image.LANCZOS)
+        th = th.resize((side, side), Image.LANCZOS).convert("RGB")
+        radius = S(13)
+        mask = Image.new("L", (side * 4, side * 4), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, side * 4 - 1, side * 4 - 1),
+                                               radius * 4, fill=255)
+        mask = mask.resize((side, side), Image.LANCZOS)
+        base = Image.new("RGB", (side, side), C["window"])
+        base.paste(th, (0, 0), mask)
+        photo = ImageTk.PhotoImage(base)
+        self._thumb_cache[key] = photo
+        return photo
+
+    def _render_thumbs(self) -> None:
+        for w in self.thumbs.winfo_children():
+            w.destroy()
+        total = len(self.images)
+        start = max(0, total - 3)
+        pending_start = total - len(self.pending) if self.pending else total
+        for idx in range(start, total):
+            c = tk.Canvas(self.thumbs, width=S(38), height=S(38), bg=C["window"],
+                          highlightthickness=0, cursor="hand2")
+            c.pack(side="left", padx=(0, S(7)))
+            photo = self._thumb_photo(self.images[idx])
+            c.create_image(S(19), S(19), image=photo)
+            c._photo = photo
+            c.bind("<ButtonPress-1>", lambda e, i=idx: self._thumb_press(i))
+            c.bind("<ButtonRelease-1>", lambda e, i=idx: self._thumb_release(i))
+
+            badge = c.create_image(S(26), S(1), anchor="nw", state="hidden",
+                                   image=close_badge(S(12)))
+            c.tag_bind(badge, "<Button-1>",
+                       lambda e, i=idx: self._click_remove(i))
+            c.bind("<Enter>", lambda e, item=badge: c.itemconfigure(
+                item, state="normal", image=close_badge(S(12), True)))
+            c.bind("<Leave>", lambda e, item=badge: c.itemconfigure(
+                item, state="hidden", image=close_badge(S(12))))
+            if idx >= pending_start:
+                c.create_oval(S(30), S(30), S(37), S(37), fill=C["accent"],
+                              outline=C["window"], width=S(2))
+        if start > 0:
+            tk.Label(self.thumbs, text=f"+{start}", bg=C["window"], fg=C["dimmer"],
+                     font=(FONT_UI, F(11))).pack(side="left", padx=(0, S(6)))
+
+    def _thumb_press(self, index: int) -> None:
+        self._thumb_index = index
+
+    def _thumb_release(self, index: int) -> None:
+        if getattr(self, "_dragging", False):
+            return
+        self._preview(index)
+
+    def _click_remove(self, index: int):
+        self._remove_image(index)
+        return "break"
+
+    def _remove_image(self, index: int) -> None:
+        """删掉一张图；空了就退化成纯文本追问。"""
+        if not (0 <= index < len(self.images)):
+            return
+        if self.busy:
+            self.toast("正在分析，完成后再删")
+            return
+        del self.images[index]
+        if self.pending:
+            pending_start = len(self.images) - len(self.pending) + 1
+            if index >= pending_start - 1:
+                self.pending.pop()
+        self._render_thumbs()
+        self._set_pending_state()
+        if not self.images:
+            self.field.set_hint("图片已全部删除，可以直接文字追问…")
+
+    def _place(self, bbox) -> None:
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        saved = str(self.cfg.get("window_geometry") or "")
+        m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", saved)
+        if m:
+            w, h, x, y = map(int, m.groups())
+            if S(600) <= w <= sw and S(400) <= h <= sh and -20 <= x <= sw - 120 \
+                    and -20 <= y <= sh - 120:
+                self.geometry(f"{w}x{h}+{x}+{y}")
+                return
+        # 没有历史尺寸时，按截图的宽高比挑一个合适的窗口比例
+        ar = self.image.width / max(1, self.image.height)
+        if self.cfg.get("auto_fit", True):
+            w = int(min(max(S(760), S(700) * ar + S(300)), S(1060), sw - S(60)))
+            h = int(min(max(S(480), w * 0.62), S(self.D_H), sh - S(120)))
+        else:
+            w = min(S(self.D_W), sw - S(60))
+            h = min(S(self.D_H), sh - S(120))
+        if bbox:
+            x1, y1, x2, y2 = bbox
+        else:
+            px, py = self.winfo_pointerxy()
+            x1, y1, x2, y2 = px, py, px, py
+        x = x2 + S(20)
+        if x + w > sw - S(24):
+            x = x1 - w - S(20)
+        if x < S(24):
+            x = max(S(24), (sw - w) // 2)
+        y = max(S(40), min(y1 - S(30), sh - h - S(80)))
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
+    # ---------------- 几何持久化 ----------------
+    def _on_configure(self, e) -> None:
+        if e.widget is not self:
+            return
+        if self._geo_job:
+            try:
+                self.after_cancel(self._geo_job)
+            except tk.TclError:
+                pass
+        self._geo_job = self.after(900, self._save_geometry)
+
+    def _save_geometry(self) -> None:
+        self._geo_job = None
+        try:
+            if self.state() != "normal":
+                return
+            geo = (f"{self.winfo_width()}x{self.winfo_height()}"
+                   f"+{self.winfo_rootx()}+{self.winfo_rooty()}")
+            if self.cfg.get("window_geometry") != geo:
+                self.cfg["window_geometry"] = geo
+                save_config(self.cfg)
+        except (tk.TclError, OSError):
+            pass
+
+    # ---------------- 引用新截图 ----------------
+    def attach(self, image: Image.Image) -> None:
+        """把刚框选的截图引用到当前会话，等用户提问后再发送。"""
+        if self.busy:
+            self.app.toast("正在回答，稍后再引用")
+            return
+        self.images.append(image)
+        self.pending.append(image)
+        self._render_thumbs()
+        self._set_pending_state()
+        self.after(40, self._focus_entry)
+
+    def _focus_entry(self) -> None:
+        if not alive(self):
+            return
+        try:
+            self.deiconify()
+            self.lift()
+            force_foreground(self)
+            self.entry.focus_set()
+            hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+            log("引用后前台化: fg=%s win=%s ok=%s" % (
+                USER32.GetForegroundWindow(), hwnd,
+                USER32.GetForegroundWindow() == hwnd))
+        except tk.TclError:
+            pass
+
+    def _set_pending_state(self) -> None:
+        if self.pending:
+            self._placeholder = "关于新截图想问什么？回车直接分析"
+            self.status_lbl.configure(
+                text=f"已添加 {len(self.pending)} 张图片 · 输入问题后回车", fg=C["accent"])
+            self.status_dot.itemconfigure(self._dot_item, fill=C["accent"])
+        else:
+            self._placeholder = "继续追问…"
+        try:
+            self._sync_hint()
+        except tk.TclError:
+            pass
+
+    def _attach_capture(self) -> None:
+        if self.busy:
+            self.app.toast("正在回答，稍后再引用")
+            return
+        self.app.begin_capture(False, attach=True)
+
+    # ---------------- 输入框占位 ----------------
+    def _on_win_configure(self, event) -> None:
+        if event.widget is self:
+            self._selbar.hide()
+
+    def _on_text_release(self, event) -> None:
+        self.after(10, lambda: self._maybe_show_selbar(event.x_root, event.y_root))
+
+    def _maybe_show_selbar(self, x: int, y: int) -> None:
+        if not alive(self):
+            return
+        try:
+            sel = self.view.text.get("sel.first", "sel.last")
+        except tk.TclError:
+            sel = ""
+        sel = sel.strip()
+        if not sel:
+            self._selbar.hide()
+            return
+        self._sel_text = sel
+        self._selbar.show_at(x, y)
+
+    def _quote_selection(self) -> None:
+        """把选中的文字挂在引用条上，输入框留给问题本身。"""
+        text = (self._sel_text or "").strip()
+        self._selbar.hide()
+        if not text:
+            return
+        if len(text) > 800:
+            text = text[:800] + "…"
+        self.quote_text = " ".join(text.split())
+        self.quote_bar.set_text(self.quote_text)
+        if not self.quote_bar.winfo_ismapped():
+            self.quote_bar.pack(side="top", fill="x", padx=S(18), pady=(S(8), 0),
+                                before=self.btn_add)
+        self.field._hide_hint()
+        self.focus_force()
+        self.entry.focus_set()
+
+    def _clear_quote(self) -> None:
+        self.quote_text = ""
+        try:
+            self.quote_bar.pack_forget()
+        except tk.TclError:
+            pass
+
+    def _on_entry_return(self, _e):
+        self._send_followup()
+        return "break"
+
+    def _sync_hint(self, _e=None) -> None:
+        self.field.set_hint(self._placeholder, show=not self.entry.get().strip())
+
+    def _entry_in(self, _e) -> None:
+        self.field.set_hint(self._placeholder, show=False)
+
+    def _entry_out(self, _e) -> None:
+        self._sync_hint()
+
+    # ---------------- 请求 ----------------
+    def _start_turn(self, question: str, images, first: bool = False) -> None:
+        if self.busy:
+            return
+        self.busy = True
+        self._stopped = False
+        self._started = time.time()
+        self._usage = {}
+        self.view.use_cards = False
+        self.status_lbl.configure(text="正在分析", fg=C["dimmer"])
+        self.status_dot.itemconfigure(self._dot_item, fill=C["accent"])
+        self._dots = 0
+        self.btn_stop.pack(side="right", padx=(S(6), 0))
+        self._animate()
+
+        content = [{"type": "text", "text": question}]
+        for im in images:
+            content.append({"type": "image_url",
+                            "image_url": {"url": image_to_data_url(im),
+                                          "detail": "original"}})
+        persona_name = str(self.cfg.get("persona") or "正经")
+        persona_prompt = (self.cfg.get("personas") or {}).get(persona_name, "")
+        if persona_prompt and not any(m.get("role") == "system"
+                                     for m in self.messages):
+            self.messages.insert(0, {"role": "system", "content": persona_prompt})
+        self.messages.append({"role": "user", "content": content})
+        if not first:
+            label = "追加图片" if images else "追问"
+            self.doc += f"\n\n**▸ {label}：** {question}\n\n"
+            self.view.render(self.doc)
+
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def _animate(self) -> None:
+        if not alive(self) or not self.busy:
+            return
+        self._dots = (self._dots + 1) % 4
+        self.status_lbl.configure(text="正在分析" + "·" * self._dots)
+        try:
+            self.status_lbl.configure(fg=C["dimmer"])
+        except tk.TclError:
+            return
+        self._tick = self.after(150, self._animate)
+
+    def _worker(self) -> None:
+        try:
+            text, usage = self.client.chat_stream(
+                self.messages, on_delta=self._on_delta, cancel=self.cancel,
+            )
+            self._usage = usage or {}
+            self.messages.append({"role": "assistant", "content": text})
+            self.app.q.put(("done", (self, text)))
+        except ApiError as e:
+            self.app.q.put(("error", (self, str(e))))
+        except Exception as e:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.app.q.put(("error", (self, f"意外错误：{e}")))
+
+    def _on_delta(self, piece: str) -> None:
+        with self._lock:
+            self._pending.append(piece)
+
+    def _flush_loop(self) -> None:
+        if not alive(self):
+            return
+        with self._lock:
+            if self._pending:
+                delta = "".join(self._pending)
+                self._pending.clear()
+            else:
+                delta = ""
+        if delta:
+            self.doc += delta
+            self.view.render(self.doc)
+            self._schedule_live_fit()
+            if self.cfg.get("typing_sound") and delta.strip():
+                now = time.perf_counter()
+                if now - self._sound_t > 0.06:
+                    self._sound_t = now
+                    play_click()
+        try:
+            self.after(70, self._flush_loop)
+        except tk.TclError:
+            pass
+
+    # ---------------- 回调 ----------------
+    def _save_history(self, answer: str) -> None:
+        if not self.cfg.get("history_enabled", True):
+            return
+        try:
+            imgs = getattr(self, "images", [])
+            history_append({
+                "ts": time.strftime("%Y-%m-%d %H:%M"),
+                "question": (self.question or "").strip(),
+                "answer": answer or "",
+                "model": getattr(self.client, "model", ""),
+                "persona": str(self.cfg.get("persona") or ""),
+                "images": len(imgs),
+                "thumb": _thumb_b64(imgs[-1]) if imgs else "",
+            })
+        except Exception:
+            log("保存历史失败：\n" + traceback.format_exc())
+
+    def finish(self, usage: dict) -> None:
+        self.busy = False
+        dt = time.time() - self._started
+        with self._lock:
+            rest = "".join(self._pending)
+            self._pending.clear()
+        if rest:
+            self.doc += rest
+        self.view.use_cards = True
+        # 输出被 max_tokens 截断时，补上未闭合的 markdown 标记
+        for mark in ("**", "`"):
+            if self.doc.count(mark) % 2:
+                self.doc += mark
+        self.view.render(self.doc)
+        self._save_history(self.doc)
+
+        try:
+            if self.view.text.yview()[1] > 0.9:
+                self.view.text.see("end")
+                self.view.sb.set(*self.view.text.yview())
+        except tk.TclError:
+            pass
+        try:
+            log("渲染完成 doc=%d widget=%d yview=%s h=%d" % (
+                len(self.doc), len(self.view.text.get("1.0", "end")),
+                self.view.text.yview(), self.view.text.winfo_height()))
+        except Exception:
+            pass
+        bits = [("已停止 · %.1fs" if getattr(self, "_stopped", False)
+                 else "完成 · %.1fs") % dt]
+        if usage:
+            bits.append(f"输入 {usage.get('prompt_tokens', '?')} · 输出 "
+                        f"{usage.get('completion_tokens', '?')} tokens")
+        self.btn_stop.pack_forget()
+        self.status_lbl.configure(text="   ".join(bits), fg=C["dimmer"])
+        self.status_dot.itemconfigure(self._dot_item, fill=C["ok"])
+        self.after(150, self._fit_to_content)
+
+    def stop_generation(self) -> None:
+        """中断当前流式输出，保留已生成的部分。"""
+        if not self.busy:
+            return
+        self._stopped = True
+        self.cancel.set()
+        self.status_lbl.configure(text="已停止", fg=C["dimmer"])
+        self.status_dot.itemconfigure(self._dot_item, fill=C["err"])
+
+    def fail(self, msg: str) -> None:
+        self.busy = False
+        try:
+            self.btn_stop.pack_forget()
+        except tk.TclError:
+            pass
+        self.status_lbl.configure(text=msg, fg=C["err"])
+        self.status_dot.itemconfigure(self._dot_item, fill=C["err"])
+        if not self.doc.strip():
+            self.doc = f"> ⚠️ {msg}\n"
+        else:
+            self.doc += f"\n\n> ⚠️ {msg}\n"
+        self.view.render(self.doc)
+
+    # ---------------- 动作 ----------------
+    def _send_followup(self) -> None:
+        if self.busy:
+            return
+        question = self.entry.get().strip()
+        hits = sensitive_hits(" ".join([question, self.quote_text]))
+        if hits:
+            ok = messagebox.askyesno(
+                "检测到疑似敏感信息",
+                "这段内容里好像有：" + "、".join(hits) +
+                "。\n\n仍要发送给模型吗？",
+                parent=self)
+            if not ok:
+                return
+        quote = self.quote_text
+        if quote:
+            body = question or "请解释这段内容。"
+            question = f"> {quote}\n\n{body}"
+        images = list(self.pending)
+        if not question and not images:
+            return
+        self.pending.clear()
+        self.entry.delete(0, "end")
+        self._clear_quote()
+        self._set_pending_state()
+        if not question:
+            question = str(self.cfg.get("attach_prompt")
+                           or "结合前面的内容，说明这张截图。")
+        self._start_turn(question, images)
+
+    def regenerate(self) -> None:
+        if self.busy:
+            return
+        self.cancel = threading.Event()
+        self.doc = ""
+        self.messages = []
+        self.pending.clear()
+        self.images = [self.image]
+        self._render_thumbs()
+        self._set_pending_state()
+        self.view.render("")
+        self._start_turn(self.question, [self.image], first=True)
+
+    def _plain_answer(self) -> str:
+        """把 markdown 回答转成适合粘贴的纯文本：去掉记号，保留代码正文。"""
+        lines, in_code = [], False
+        for line in self.doc.splitlines():
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                lines.append(line)
+                continue
+            if line.startswith(">"):
+                line = line.lstrip("> ").rstrip()
+            line = re.sub(r"^#{1,6}\s+", "", line)
+            line = line.replace("**", "").replace("`", "").replace("~~", "")
+            lines.append(line)
+        text = "\n".join(lines)
+        return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+    def copy_all(self) -> None:
+        text = self._plain_answer()
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.app.toast(f"已复制全文 · {len(text)} 字")
+
+    def copy_selection(self) -> None:
+        try:
+            sel = self.view.text.get("sel.first", "sel.last")
+        except tk.TclError:
+            sel = ""
+        if sel:
+            self.clipboard_clear()
+            self.clipboard_append(sel)
+            self.app.toast("已复制选中内容")
+
+    def _preview(self, index: int = 0) -> None:
+        try:
+            img = self.images[index]
+        except IndexError:
+            img = self.image
+        show_preview(self, img, on_close=self._focus_entry)
+
+    def _focus_entry(self) -> None:
+        try:
+            self.entry.focus_set()
+        except tk.TclError:
+            pass
+
+    def close(self) -> None:
+        self.cancel.set()
+        for pin in list(_PINNED):
+            pin.close()
+        try:
+            self._selbar.hide()
+            self._selbar.destroy()
+        except tk.TclError:
+            pass
+        self._save_geometry()
+        if self._tick:
+            try:
+                self.after_cancel(self._tick)
+            except tk.TclError:
+                pass
+        self.destroy()
+
+
+class RoundedField(tk.Canvas):
+    """圆角输入框：Canvas 画底，Entry 嵌在内部。"""
+
+    def __init__(self, master, height=46, radius=15, fill=None, outline=None):
+        fill = fill or C["subtle"]
+        outline = outline or C["border"]
+        super().__init__(master, height=height, bg=C["window"], highlightthickness=0, bd=0)
+        self.radius = radius
+        self.fill = fill
+        self.outline = outline
+        self.entry = tk.Entry(self, bg=fill, fg=C["text"], bd=0, highlightthickness=0,
+                              insertbackground=C["text"], font=(FONT_UI, F(13)))
+        self.hint = tk.Label(self, text="", bg=fill, fg=C["dimmer"],
+                             font=(FONT_UI, F(13)), anchor="w")
+        self._hint_show = False
+        self._clicked = False
+        self._item = None
+        self.configure(cursor="xterm")
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Configure>", self._redraw)
+        self.entry.bind("<Button-1>", self._on_click, add="+")
+        self.entry.bind("<KeyRelease>", self._sync_hint, add="+")
+        self.entry.bind("<FocusOut>", self._on_focus_out, add="+")
+        self.entry.bind("<<Paste>>", lambda e: self.after(10, self._sync_hint), add="+")
+
+    def set_hint(self, text: str, show: bool | None = None) -> None:
+        """提示文字浮动在输入框上，不占用 Entry 内容。"""
+        self.hint.configure(text=text)
+        if show is None:
+            show = not self.entry.get().strip()
+        self._hint_show = show
+        if show:
+            self.hint.place(x=S(14), rely=0.5, anchor="w")
+        else:
+            self.hint.place_forget()
+
+    def _sync_hint(self, _e=None) -> None:
+        """有内容、或被用户点过之后，收起浮层提示。"""
+        has_text = bool(self.entry.get().strip())
+        focused = self.focus_get() is self.entry and self._clicked
+        if (has_text or focused) and self._hint_show:
+            self.hint.place_forget()
+            self._hint_show = False
+        elif not has_text and not focused and not self._hint_show and self.hint.cget("text"):
+            self.hint.place(x=S(14), rely=0.5, anchor="w")
+            self._hint_show = True
+
+    def _on_click(self, event=None):
+        """点输入框：立刻把窗口提到前台、落焦、收起提示，光标马上可见。"""
+        try:
+            top = self.winfo_toplevel()
+            hwnd = USER32.GetParent(top.winfo_id()) or top.winfo_id()
+            if USER32.GetForegroundWindow() != hwnd:
+                force_foreground(top)
+            self.entry.focus_force()
+            self.entry.icursor("end")
+        except tk.TclError:
+            pass
+        self._clicked = True
+        self._hide_hint()
+        return None
+
+    def _on_focus_out(self, _e=None) -> None:
+        self._clicked = False
+        self._sync_hint()
+
+    def _hide_hint(self) -> None:
+        if self._hint_show:
+            self.hint.place_forget()
+            self._hint_show = False
+
+    def _redraw(self, _e=None) -> None:
+        w, h = max(2, self.winfo_width()), max(2, self.winfo_height())
+        photo = rounded_photo(w, h, self.radius, self.fill, self.outline)
+        self._photo = photo
+        if self._item is None:
+            self.create_image(0, 0, image=photo, anchor="nw")
+            self._item = self.create_window(S(14), h / 2, anchor="w",
+                                            window=self.entry,
+                                            width=max(S(20), w - S(28)),
+                                            height=h - S(14))
+        else:
+            self.itemconfigure(1, image=photo)
+            self.coords(self._item, S(14), h / 2)
+            self.itemconfigure(self._item, width=max(S(20), w - S(28)),
+                               height=h - S(14))
+
+
+class App:
+    def __init__(self, cfg: dict, key: str):
+        self.cfg = cfg
+        set_font_scale(cfg.get("font_scale", 1.0))
+        self.key = key
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.title(APP_NAME)
+        self.q: queue.Queue = queue.Queue()
+        self.win: ResultWindow | None = None
+        self.overlay: CaptureOverlay | None = None
+        self.askbar: "AskBar | None" = None
+        self._pool: "CaptureOverlay | None" = None
+        self.client = DeepSeekClient(key, cfg["api_base"], cfg["model"], int(cfg["max_tokens"]))
+        self.stats = Stats()
+        self._unlock(self.stats.check())
+        self.initial_prompt = cfg["prompt"]
+        self._hotkeys: HotkeyThread | None = None
+        self._thumb_cache = None
+        self._closing = False
+        self._capturing = False
+        self._clip_seen = ""
+        self.root.report_callback_exception = self._tk_error
+
+        self._start_hotkeys()
+        self._start_signals()
+        self._start_tray()
+        # 预热遮罩窗口，避免第一次截图时临时创建（省 ~200ms）
+        try:
+            self._pool = CaptureOverlay(self.root)
+        except Exception:
+            log(traceback.format_exc())
+            self._pool = None
+        self.root.after(30, self._poll)
+
+    # ---------- 启动 ----------
+    def _tk_error(self, exc, val, tb) -> None:
+        """Tk 回调里的异常默认写 stderr，pythonw 下会丢，这里落到日志。"""
+        log("界面回调异常:\n" + "".join(traceback.format_exception(exc, val, tb)))
+
+    def _start_hotkeys(self) -> None:
+        """注册快捷键；被别的软件占用时自动退到备选组合。"""
+        bindings = []
+        self.hotkey_map: dict[str, str] = {}
+        self.role_by_id: dict[int, str] = {}
+        hid = 1
+        for role, cfg_key, fallbacks in (
+            ("capture", "hotkey", HOTKEY_FALLBACKS["capture"]),
+            ("fullscreen", "fullscreen_hotkey", HOTKEY_FALLBACKS["fullscreen"]),
+            ("attach", "attach_hotkey", HOTKEY_FALLBACKS["attach"]),
+            ("quit", "quit_hotkey", HOTKEY_FALLBACKS["quit"]),
+        ):
+            wanted = str(self.cfg.get(cfg_key) or DEFAULTS[cfg_key])
+            candidates = [wanted] + [c for c in fallbacks if c != wanted]
+            chosen = None
+            for spec in candidates:
+                try:
+                    mods, vk = parse_hotkey(spec)
+                except ValueError as e:
+                    log(f"{cfg_key} 解析失败（{spec}）：{e}")
+                    continue
+                # 先试注册一次，确认没被占用
+                if USER32.RegisterHotKey(None, 90 + hid, mods | MOD_NOREPEAT, vk):
+                    USER32.UnregisterHotKey(None, 90 + hid)
+                    chosen = (mods, vk, spec)
+                    break
+                log(f"快捷键 {spec} 已被占用（错误 {ctypes.get_last_error()}），尝试下一个")
+            if chosen is None:
+                log(f"{role} 角色没有可用的快捷键")
+                continue
+            mods, vk, spec = chosen
+            bindings.append((hid, mods, vk, spec))
+            self.hotkey_map[role] = spec
+            self.role_by_id[hid] = role
+            hid += 1
+
+        self._hotkeys = HotkeyThread(bindings, self.q)
+        self._hotkeys.start()
+        log(f"实际快捷键: {self.hotkey_map}")
+        if self.hotkey_map.get("capture") and self.hotkey_map["capture"] != self.cfg.get("hotkey"):
+            self.q.put(("hotkey_fallback", self.hotkey_map["capture"]))
+
+    def _start_tray(self) -> None:
+        tip = f"{APP_NAME} · {str(self.hotkey_map.get('capture', '')).upper()} 框选"
+        try:
+            self._tray = TrayIcon(tip, lambda cmd: self.q.put(("tray", cmd)))
+        except Exception:
+            log("托盘初始化失败：\n" + traceback.format_exc())
+            self._tray = None
+        self.root.after(5000, self._hk_watch)
+
+    def _hk_watch(self) -> None:
+        """热键线程挂了就自动重挂，并告诉用户。"""
+        try:
+            hk = getattr(self, "_hotkeys", None)
+            if hk is not None and not hk.is_alive():
+                log("检测到热键线程已停止，正在恢复…")
+                self._start_hotkeys()
+                self.toast("快捷键失灵，已自动恢复")
+        except Exception:
+            log("热键自检失败：\n" + traceback.format_exc())
+        try:
+            self.root.after(5000, self._hk_watch)
+        except tk.TclError:
+            pass
+
+    def _open_settings_any(self) -> None:
+        try:
+            SettingsWindow(self.root, self)
+        except Exception:
+            log("打开设置失败：\n" + traceback.format_exc())
+
+    def _open_history_any(self) -> None:
+        try:
+            HistoryWindow(self.root, self)
+        except Exception:
+            log("打开历史失败：\n" + traceback.format_exc())
+
+    def _start_signals(self) -> None:
+        def watch():
+            quit_ev = KERNEL32.CreateEventW(None, True, False, QUIT_EVENT)
+            cap_ev = KERNEL32.CreateEventW(None, True, False, CAPTURE_EVENT)
+            arr = (wintypes.HANDLE * 2)(quit_ev, cap_ev)
+            while True:
+                r = KERNEL32.WaitForMultipleObjects(2, arr, False, 0xFFFFFFFF)
+                if r == 0:
+                    self.q.put(("quit", None))
+                    break
+                if r == 1:
+                    KERNEL32.ResetEvent(cap_ev)
+                    self.q.put(("capture", "region"))
+
+        threading.Thread(target=watch, daemon=True).start()
+
+    # ---------- 主循环 ----------
+    def _poll(self) -> None:
+        if self._closing:
+            return
+        try:
+            while True:
+                item = self.q.get_nowait()
+                kind = item[0]
+                payload = item[1] if len(item) > 1 else None
+                self._handle(kind, payload)
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        if not self._closing:
+            try:
+                self.root.after(30, self._poll)
+            except tk.TclError:
+                pass
+
+    def _handle(self, kind: str, payload) -> None:
+        if kind == "hotkey":
+            role = self.role_by_id.get(int(payload), "")
+            if role == "capture":
+                self.begin_capture(False)
+            elif role == "fullscreen":
+                self.begin_capture(True)
+            elif role == "attach":
+                self.begin_capture(False, attach=True)
+            elif role == "quit":
+                self.quit()
+        elif kind == "capture":
+            self.begin_capture(payload == "region")
+        elif kind == "hotkey_fail":
+            self.toast(f"快捷键 {payload} 被占用，可在 config.json 修改")
+        elif kind == "hotkey_fallback":
+            self.toast(f"原快捷键被占用，已改用 {payload}")
+        elif kind == "quit":
+            self.quit()
+        elif kind == "done":
+            win, text = payload
+            if alive(win):
+                win.finish(win._usage)
+        elif kind == "error":
+            win, msg = payload
+            if alive(win):
+                win.fail(msg)
+        elif kind == "tray":
+            cmd = payload
+            if cmd == "capture":
+                self.begin_capture(False)
+            elif cmd == "fullscreen":
+                self.begin_capture(True)
+            elif cmd == "history":
+                self._open_history_any()
+            elif cmd == "settings":
+                self._open_settings_any()
+            elif cmd == "quit":
+                self.quit()
+        elif kind == "longshot_done":
+            shot, bbox, attach = payload
+            if shot is None:
+                self.toast("长截图失败：这块区域可能不是可滚动内容", error=True)
+                return
+            self._on_region_grabbed((bbox[0], bbox[1],
+                                     bbox[0] + max(4, shot.width),
+                                     bbox[1] + max(4, shot.height)), attach, shot)
+
+    # ---------- 截图 ----------
+    def begin_capture(self, fullscreen: bool, attach: bool = False) -> None:
+        if self.overlay is not None:
+            return
+        if self.askbar is not None:
+            return
+        if attach and not alive(self.win):
+            attach = False  # 没有会话可引用，退化成普通截图
+        self._t_start = time.perf_counter()
+        log(f"开始截图 fullscreen={fullscreen} attach={attach}")
+        if alive(self.win):
+            self.win.withdraw()
+        # 只等一帧让被隐藏的窗口从桌面消失，避免截进画面
+        if alive(self.win):
+            self.root.after(25, lambda: self._grab(fullscreen, attach))
+        else:
+            self._grab(fullscreen, attach)
+
+    def _grab(self, fullscreen: bool, attach: bool = False) -> None:
+        # 截图全程只在内存里流转：不进临时目录、不写磁盘，传完即弃。
+        t0 = time.perf_counter()
+        if not fullscreen and self.cfg.get("capture_mode", "fast") == "fast":
+            # 即时模式：不预抓屏，直接把压暗遮罩显示出来
+            if self._pool is None:
+                self._pool = CaptureOverlay(self.root)
+            self.overlay = self._pool
+            self._pool.show_dim(
+                on_done=lambda bbox: self._on_region(None, bbox, attach),
+                on_cancel=self._on_cancel,
+                on_longshot=lambda bbox: self._start_longshot(bbox, attach),
+                hint=("框选要添加的图片　·　双击整屏　·　右键 / Esc 取消" if attach else None),
+            )
+            log("耗时: 显示遮罩=%.0fms 总计=%.0fms" % (
+                (time.perf_counter() - t0) * 1000,
+                (time.perf_counter() - self._t_start) * 1000))
+            return
+        try:
+            img = ImageGrab.grab(all_screens=True)
+            t1 = time.perf_counter()
+            log("耗时: 等待=%.0fms 截图=%.0fms" % (
+                (t0 - self._t_start) * 1000, (t1 - t0) * 1000))
+        except Exception as e:
+            log(traceback.format_exc())
+            self.toast(f"截图失败：{e}", error=True)
+            return
+        if fullscreen:
+            self._on_region(img, (0, 0, img.width, img.height), attach)
+            return
+        t2 = time.perf_counter()
+        if self.cfg.get("capture_mode", "fast") == "fast":
+            if self._pool is None:
+                self._pool = CaptureOverlay(self.root)
+            self.overlay = self._pool
+            self._pool.show_dim(
+                on_done=lambda bbox: self._on_region(None, bbox, attach),
+                on_cancel=self._on_cancel,
+                on_longshot=lambda bbox: self._start_longshot(bbox, attach),
+                hint=("框选要添加的图片　·　双击整屏　·　右键 / Esc 取消" if attach else None),
+            )
+            log("耗时: 显示遮罩=%.0fms 总计=%.0fms" % (
+                (time.perf_counter() - t2) * 1000,
+                (time.perf_counter() - self._t_start) * 1000))
+            return
+        if self._pool is None:
+            self._pool = CaptureOverlay(self.root)
+        self.overlay = self._pool
+        self._pool.show(
+            img,
+            on_done=lambda bbox: self._on_region(img, bbox, attach),
+            on_cancel=self._on_cancel,
+            on_longshot=lambda bbox: self._start_longshot(bbox, attach),
+            magnifier=bool(self.cfg.get("magnifier", True)),
+            hint=("框选要添加的图片　·　双击整屏　·　右键 / Esc 取消" if attach else None),
+        )
+        log("耗时: 显示遮罩=%.0fms 总计=%.0fms" % (
+            (time.perf_counter() - t2) * 1000,
+            (time.perf_counter() - self._t_start) * 1000))
+
+    def _on_cancel(self) -> None:
+        self.overlay = None
+        if alive(self.win):
+            self.win.deiconify()
+            self.win.lift()
+
+    def _clip_signature(self, img) -> str:
+        try:
+            import hashlib
+            small = img.convert("RGB").resize((32, 32), Image.LANCZOS)
+            return hashlib.md5(small.tobytes()).hexdigest()
+        except Exception:
+            return ""
+
+    def _mark_clip(self, img) -> None:
+        self._clip_seen = self._clip_signature(img)
+
+    def _clip_tick(self) -> None:
+        """轮询剪贴板：别的工具复制了图片就自动弹提问条。"""
+        try:
+            if (self.cfg.get("clipboard_watch", True)
+                    and self.askbar is None and self.overlay is None
+                    and not self._capturing and not self._closing):
+                img = None
+                try:
+                    data = ImageGrab.grabclipboard()
+                    if isinstance(data, Image.Image):
+                        img = data
+                except Exception:
+                    img = None
+                if img is not None and img.width >= 8 and img.height >= 8:
+                    sig = self._clip_signature(img)
+                    if sig and sig != getattr(self, "_clip_seen", ""):
+                        self._clip_seen = sig
+                        self._open_askbar_from_clip(img)
+        except Exception:
+            log("剪贴板监听失败：\n" + traceback.format_exc())
+        try:
+            self.root.after(400, self._clip_tick)
+        except tk.TclError:
+            pass
+
+    def _open_askbar_from_clip(self, img) -> None:
+        if self.askbar is not None or self.overlay is not None:
+            return
+        try:
+            px, py = self.root.winfo_pointerxy()
+        except tk.TclError:
+            px, py = 400, 300
+        # 用一个很小的框当锚点，让提问条出现在鼠标（也就是刚复制图片）的位置
+        pad = S(6)
+        bbox = (int(px - pad), int(py - pad), int(px + pad), int(py + pad))
+        crop = img
+        if max(crop.size) > 2200:
+            r = 2200 / max(crop.size)
+            crop = crop.resize((int(crop.width * r), int(crop.height * r)),
+                               Image.LANCZOS)
+        self.askbar = AskBar(
+            self.root, crop, bbox,
+            on_submit=lambda q: self._open_result(crop, bbox, q),
+            on_cancel=self._on_ask_cancel,
+            presets=list(self.cfg.get("ask_presets") or DEFAULTS["ask_presets"]),
+            default_question=str(self.cfg.get("prompt") or DEFAULTS["prompt"]),
+            client=self.client,
+            on_explain=lambda q: self._open_result(crop, bbox, q),
+            target=str(self.cfg.get("translate_target") or "自动"),
+            on_target=self._save_translate_target,
+            on_recapture=self._on_recapture,
+            persona=str(self.cfg.get("persona") or "正经"),
+            on_persona=self._save_persona,
+            on_event=self._stats_event,
+            persona_names=list((self.cfg.get("personas") or {}).keys()),
+                cfg=self.cfg,
+                anchor_center=True,
+        )
+        self.toast("已从剪贴板粘贴图片")
+
+    def _start_longshot(self, bbox, attach: bool = False) -> None:
+        """框选界面按 Ctrl+Shift+L：自动滚动拼接后再走正常提问流程。"""
+        self.overlay = None
+        self.toast("正在滚动截图，稍等…")
+
+        frames = int(self.cfg.get("longshot_max", 8) or 8)
+
+        def work():
+            shot = scroll_capture(bbox, max_frames=frames)
+            self.q.put(("longshot_done", (shot, bbox, attach)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_region(self, img, bbox, attach: bool = False) -> None:
+        self.overlay = None
+        if img is None:
+            # 即时模式：遮罩已收起，等一帧再按选区抓图
+            self.root.after(30, lambda: self._on_region_grabbed(bbox, attach))
+            return
+        self._on_region_grabbed(bbox, attach, img)
+
+    def _on_region_grabbed(self, bbox, attach, img=None) -> None:
+        x1, y1, x2, y2 = bbox
+        if img is None:
+            try:
+                crop = ImageGrab.grab(bbox=(x1, y1, x2, y2), all_screens=True)
+            except Exception:
+                log(traceback.format_exc())
+                self._on_cancel()
+                return
+        else:
+            crop = img.crop((x1, y1, x2, y2))
+        log(f"选区 {bbox} -> {crop.size}")
+        if crop.width < 4 or crop.height < 4:
+            self._on_cancel()
+            return
+        if self.cfg.get("copy_image", True):
+            try:
+                copy_image_to_clipboard(crop)
+                self._mark_clip(crop)
+            except Exception:
+                log(traceback.format_exc())
+
+        if attach and alive(self.win):
+            self.win.attach(crop)
+            return
+
+        if self.cfg.get("ask_before_analyze", True):
+            self.askbar = AskBar(
+                self.root, crop, bbox,
+                on_submit=lambda q: self._open_result(crop, bbox, q),
+                on_cancel=self._on_ask_cancel,
+                presets=list(self.cfg.get("ask_presets") or DEFAULTS["ask_presets"]),
+                default_question=str(self.cfg.get("prompt") or DEFAULTS["prompt"]),
+                client=self.client,
+                on_explain=lambda q: self._open_result(crop, bbox, q),
+                target=str(self.cfg.get("translate_target") or "自动"),
+                on_target=self._save_translate_target,
+                on_recapture=self._on_recapture,
+                persona=str(self.cfg.get("persona") or "正经"),
+                on_persona=self._save_persona,
+                on_event=self._stats_event,
+                persona_names=list((self.cfg.get("personas") or {}).keys()),
+                cfg=self.cfg,
+            )
+            return
+        # 超大截图先缩小，减少上行体积（模型侧本来也会缩到 ~1300px）
+        if max(crop.size) > 2200:
+            r = 2200 / max(crop.size)
+            crop = crop.resize((int(crop.width * r), int(crop.height * r)), Image.LANCZOS)
+
+        if not self.key:
+            self._need_key()
+            return
+        self._stats_event("captures")
+        self._open_result(crop, bbox, None)
+
+    def _unlock(self, items) -> None:
+        for msg in items or []:
+            self.toast(msg, 3600)
+
+    def _stats_event(self, key: str) -> None:
+        try:
+            self._unlock(self.stats.bump(key))
+        except Exception:
+            log(traceback.format_exc())
+
+    def _save_persona(self, name: str) -> None:
+        if self.cfg.get("persona") != name:
+            self.cfg["persona"] = name
+            save_config(self.cfg)
+
+    def _save_translate_target(self, name: str) -> None:
+        if self.cfg.get("translate_target") != name:
+            self.cfg["translate_target"] = name
+            save_config(self.cfg)
+
+    def _open_result(self, crop, bbox, question) -> None:
+        self.askbar = None
+        if alive(self.win):
+            self.win.close()
+        self.win = ResultWindow(self.root, self, crop, self.cfg, self.client,
+                                bbox=bbox, question=question)
+
+    def _on_recapture(self) -> None:
+        self.askbar = None
+        self.root.after(80, lambda: self.begin_capture(False))
+
+    def _on_ask_cancel(self) -> None:
+        self.askbar = None
+        self._on_cancel()
+
+    def _need_key(self) -> None:
+        box = tk.Toplevel(self.root)
+        box.title(APP_NAME)
+        box.configure(bg=C["bg"])
+        box.attributes("-topmost", True)
+        tk.Label(box, text="还没找到 DeepSeek API Key", bg=C["bg"], fg=C["text"],
+                 font=(FONT_UI, -16, "bold")).pack(padx=28, pady=(24, 8))
+        tk.Label(box, text=f"请编辑 {CONFIG_PATH.name} 里的 api_key 字段，\n"
+                           "或设置环境变量 DEEPSEEK_API_KEY，然后重启本程序。",
+                 bg=C["bg"], fg=C["dim"], font=(FONT_UI, -13), justify="left").pack(padx=28, pady=(0, 18))
+        tk.Button(box, text="打开配置文件夹", command=lambda: os.startfile(BASE_DIR),
+                  relief="flat", bg=C["panel2"], fg=C["text"]).pack(pady=(0, 22))
+
+    # ---------- 杂项 ----------
+    def toast(self, text: str, ms: int = 2400, error: bool = False) -> None:
+        try:
+            t = tk.Toplevel(self.root)
+            t.overrideredirect(True)
+            t.attributes("-topmost", True)
+            f = tk.Frame(t, bg=C["panel"], highlightbackground=C["border"], highlightthickness=1)
+            f.pack()
+            tk.Label(f, text=("⚠️  " if error else "") + text, bg=C["panel"],
+                     fg=C["err"] if error else C["text"],
+                     font=(FONT_UI, -14), padx=18, pady=10).pack()
+            t.update_idletasks()
+            w, h = t.winfo_width(), t.winfo_height()
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            t.geometry(f"+{sw - w - 28}+{sh - h - 96}")
+            t.after(ms, t.destroy)
+        except tk.TclError:
+            pass
+
+    def quit(self) -> None:
+        try:
+            if getattr(self, "_tray", None) is not None:
+                self._tray.destroy()
+        except Exception:
+            pass
+        if self._closing:
+            return
+        self._closing = True
+        if self._hotkeys:
+            self._hotkeys.stop()
+        for w in (self.win, self.overlay, self._pool):
+            try:
+                if w is not None:
+                    w.destroy()
+            except tk.TclError:
+                pass
+        try:
+            self.root.quit()
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def run(self) -> None:
+        cap = self.hotkey_map.get("capture", "（未注册）")
+        self.toast(f"截问 SnapAsk · {cap.upper()} 框选提问")
+        try:
+            self.root.after(1500, self._clip_tick)
+        except tk.TclError:
+            pass
+        self.root.mainloop()
+
+
+# --------------------------------------------------------------------------
+# 入口
+# --------------------------------------------------------------------------
+
+def main() -> int:
+    enable_dpi_awareness()
+    args = set(sys.argv[1:])
+
+    if "--capture" in args:
+        if acquire_instance():
+            print("没有正在运行的实例。")
+            return 1
+        signal_event(CAPTURE_EVENT)
+        return 0
+
+    if "--quit" in args:
+        if acquire_instance():
+            print("没有正在运行的实例。")
+            return 1
+        signal_event(QUIT_EVENT)
+        return 0
+
+    if not acquire_instance():
+        try:
+            ctypes.windll.user32.MessageBoxW(None, f"{APP_NAME} 已经在运行。\n\n按 Ctrl+Alt+D 框选提问。",
+                                             APP_NAME, 0x40)
+        except Exception:
+            pass
+        return 0
+
+    cfg = load_config()
+    try:
+        set_theme(str(cfg.get("theme") or "light") == "dark")
+    except Exception:
+        log(traceback.format_exc())
+    key = resolve_api_key(cfg)
+    if not key:
+        log("未找到 API Key")
+    app = App(cfg, key)
+    try:
+        app.run()
+    except KeyboardInterrupt:
+        app.quit()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        log(traceback.format_exc())
+        try:
+            ctypes.windll.user32.MessageBoxW(None, traceback.format_exc()[-800:], APP_NAME + " 崩溃", 0x10)
+        except Exception:
+            pass
+        raise
