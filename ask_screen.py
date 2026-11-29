@@ -183,6 +183,7 @@ DEFAULTS = {
     "askbar_idle_sec": 25,
     "image_max_px": 1400,
     "overlay_prewarm": True,
+    "overlay_guides": False,
     "ollama_base": "http://127.0.0.1:11434",
     "ollama_model": "qwen2.5vl:7b",
     "ollama_fallback": True,
@@ -1022,6 +1023,7 @@ class CaptureOverlay(tk.Toplevel):
         self.start = None
         self.dragging = False
         self.magnifier_on = True
+        self.guides_on = bool(getattr(CaptureOverlay, "_cfg_guides", False))
         self._dim_mode = False
         self._mx = self.vw // 2
         self._my = self.vh // 2
@@ -1235,7 +1237,7 @@ class CaptureOverlay(tk.Toplevel):
     # ---------------- 交互 ----------------
     def _schedule(self) -> None:
         if self._pending is None:
-            self._pending = self.after(6, self._apply)
+            self._pending = self.after(12, self._apply)
 
     def _on_motion(self, e) -> None:
         self._mx, self._my = e.x, e.y
@@ -1284,10 +1286,20 @@ class CaptureOverlay(tk.Toplevel):
 
     def _draw_crosshair(self, x, y) -> None:
         cv = self.canvas
-        cv.coords(self.ch_v, x, 0, x, self.vh)
-        cv.coords(self.ch_h, 0, y, self.vw, y)
-        cv.itemconfigure(self.ch_v, state="normal")
-        cv.itemconfigure(self.ch_h, state="normal")
+        if not getattr(self, "guides_on", False):
+            # 默认不画全屏引导线：靠系统原生 crosshair 光标（硬件合成，绝对跟手）
+            if not getattr(self, "_guides_hidden", False):
+                self._guides_hidden = True
+                cv.itemconfigure(self.ch_v, state="hidden")
+                cv.itemconfigure(self.ch_h, state="hidden")
+            return
+        self._guides_hidden = False
+        if getattr(self, "_ch_last", None) != (x, y):
+            self._ch_last = (x, y)
+            cv.coords(self.ch_v, x, 0, x, self.vh)
+            cv.coords(self.ch_h, 0, y, self.vw, y)
+            cv.itemconfigure(self.ch_v, state="normal")
+            cv.itemconfigure(self.ch_h, state="normal")
 
     def _update_hover(self, x, y) -> None:
         """鼠标悬停时高亮光标下的窗口或控件，单击直接选中。"""
@@ -1340,6 +1352,17 @@ class CaptureOverlay(tk.Toplevel):
     def _update_loupe(self, x, y) -> None:
         if not self.magnifier_on:
             return
+        # 放大镜不用每帧都刷新：节流 70ms 且位移小于 3px 时跳过，
+        # 图像用 PhotoImage.paste 复用同一个 Tk 对象（新建对象才是卡顿主因）
+        now = time.perf_counter()
+        last = getattr(self, "_loupe_last", None)
+        if last and abs(last[0] - x) < 3 and abs(last[1] - y) < 3:
+            return
+        if last and now - getattr(self, "_loupe_t", 0) < 0.07:
+            return
+        self._loupe_t = now
+        self._loupe_last = (x, y)
+
         cv = self.canvas
         size = self.loupe_size
         src = S(15)
@@ -1347,10 +1370,17 @@ class CaptureOverlay(tk.Toplevel):
         x0 = max(0, min(img.width - src, x - src // 2))
         y0 = max(0, min(img.height - src, y - src // 2))
         try:
-            crop = img.crop((x0, y0, x0 + src, y0 + src)).resize((size, size), Image.NEAREST)
+            crop = img.crop((x0, y0, x0 + src, y0 + src)).resize(
+                (size, size), Image.NEAREST)
         except Exception:
             return
-        self._loupe_photo = ImageTk.PhotoImage(crop)
+        if self._loupe_photo is None:
+            self._loupe_photo = ImageTk.PhotoImage(crop)
+        else:
+            try:
+                self._loupe_photo.paste(crop)
+            except Exception:
+                self._loupe_photo = ImageTk.PhotoImage(crop)
 
         ox = x + S(30)
         oy = y + S(30)
@@ -3835,6 +3865,7 @@ class SettingsWindow(tk.Toplevel):
         ("dark_theme", "深色模式（新窗口生效）"),
         ("clipboard_watch", "剪贴板接管"),
         ("history_enabled", "记录对话历史"),
+        ("overlay_guides", "截图十字参考线（较费性能）"),
     )
 
     def __init__(self, master, app):
@@ -4068,6 +4099,10 @@ class SettingsWindow(tk.Toplevel):
             self.model_btn.itemconfigure(self.model_btn._text,
                                          text=str(self.cfg.get("model", "")))
         except tk.TclError:
+            pass
+        try:
+            CaptureOverlay._cfg_guides = bool(self.cfg.get("overlay_guides", False))
+        except Exception:
             pass
         for key, sw in self.toggle_btns.items():
             try:
@@ -7559,6 +7594,7 @@ class App:
         self._start_tray()
         # 预热遮罩窗口，避免第一次截图时临时创建（省 ~200ms）
         try:
+            CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
             self._pool = CaptureOverlay(self.root)
             if cfg.get("overlay_prewarm", True):
                 self._pool.prewarm()      # 常驻映射，截图时不再重新上屏
@@ -7851,6 +7887,7 @@ class App:
         if not fullscreen and self.cfg.get("capture_mode", "fast") == "fast":
             # 即时模式：不预抓屏，直接把压暗遮罩显示出来
             if self._pool is None:
+                CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
                 self._pool = CaptureOverlay(self.root)
             self.overlay = self._pool
             self._pool.show_dim(
@@ -7878,6 +7915,7 @@ class App:
         t2 = time.perf_counter()
         if self.cfg.get("capture_mode", "fast") == "fast":
             if self._pool is None:
+                CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
                 self._pool = CaptureOverlay(self.root)
             self.overlay = self._pool
             self._pool.show_dim(
@@ -7891,6 +7929,7 @@ class App:
                 (time.perf_counter() - self._t_start) * 1000))
             return
         if self._pool is None:
+            CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
             self._pool = CaptureOverlay(self.root)
         self.overlay = self._pool
         self._pool.show(
