@@ -183,7 +183,6 @@ DEFAULTS = {
     "askbar_idle_sec": 25,
     "image_max_px": 1400,
     "overlay_prewarm": True,
-    "overlay_guides": False,
     "ollama_base": "http://127.0.0.1:11434",
     "ollama_model": "qwen2.5vl:7b",
     "ollama_fallback": True,
@@ -1023,7 +1022,7 @@ class CaptureOverlay(tk.Toplevel):
         self.start = None
         self.dragging = False
         self.magnifier_on = True
-        self.guides_on = bool(getattr(CaptureOverlay, "_cfg_guides", False))
+        self.guides_on = False      # 十字参考线不画：系统原生 crosshair 才跟手
         self._dim_mode = False
         self._mx = self.vw // 2
         self._my = self.vh // 2
@@ -3865,7 +3864,6 @@ class SettingsWindow(tk.Toplevel):
         ("dark_theme", "深色模式（新窗口生效）"),
         ("clipboard_watch", "剪贴板接管"),
         ("history_enabled", "记录对话历史"),
-        ("overlay_guides", "截图十字参考线（较费性能）"),
     )
 
     def __init__(self, master, app):
@@ -4099,10 +4097,6 @@ class SettingsWindow(tk.Toplevel):
             self.model_btn.itemconfigure(self.model_btn._text,
                                          text=str(self.cfg.get("model", "")))
         except tk.TclError:
-            pass
-        try:
-            CaptureOverlay._cfg_guides = bool(self.cfg.get("overlay_guides", False))
-        except Exception:
             pass
         for key, sw in self.toggle_btns.items():
             try:
@@ -7594,7 +7588,6 @@ class App:
         self._start_tray()
         # 预热遮罩窗口，避免第一次截图时临时创建（省 ~200ms）
         try:
-            CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
             self._pool = CaptureOverlay(self.root)
             if cfg.get("overlay_prewarm", True):
                 self._pool.prewarm()      # 常驻映射，截图时不再重新上屏
@@ -7887,8 +7880,7 @@ class App:
         if not fullscreen and self.cfg.get("capture_mode", "fast") == "fast":
             # 即时模式：不预抓屏，直接把压暗遮罩显示出来
             if self._pool is None:
-                CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
-                self._pool = CaptureOverlay(self.root)
+                    self._pool = CaptureOverlay(self.root)
             self.overlay = self._pool
             self._pool.show_dim(
                 on_done=lambda bbox: self._on_region(None, bbox, attach),
@@ -7915,8 +7907,7 @@ class App:
         t2 = time.perf_counter()
         if self.cfg.get("capture_mode", "fast") == "fast":
             if self._pool is None:
-                CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
-                self._pool = CaptureOverlay(self.root)
+                    self._pool = CaptureOverlay(self.root)
             self.overlay = self._pool
             self._pool.show_dim(
                 on_done=lambda bbox: self._on_region(None, bbox, attach),
@@ -7929,7 +7920,6 @@ class App:
                 (time.perf_counter() - self._t_start) * 1000))
             return
         if self._pool is None:
-            CaptureOverlay._cfg_guides = bool(cfg.get("overlay_guides", False))
             self._pool = CaptureOverlay(self.root)
         self.overlay = self._pool
         self._pool.show(
