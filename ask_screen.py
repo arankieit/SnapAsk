@@ -34,6 +34,7 @@ import queue
 import re
 import struct
 import sys
+import subprocess
 import threading
 import time
 import traceback
@@ -2951,6 +2952,15 @@ def tool_icon(kind: str, size: int, color: str = "#61666b"):
     d = ImageDraw.Draw(img)
     u = S / 16.0
     w = max(2, int(round(1.6 * u)))
+    if kind == "speaker":
+        d.polygon([(3.0 * u, 6.2 * u), (6.0 * u, 6.2 * u), (9.6 * u, 2.8 * u),
+                   (9.6 * u, 13.2 * u), (6.0 * u, 9.8 * u), (3.0 * u, 9.8 * u)],
+                  fill=color)
+        d.arc((9.0 * u, 5.0 * u, 14.5 * u, 11.0 * u), -60, 120, fill=color,
+              width=w)
+        d.arc((10.5 * u, 3.2 * u, 17.5 * u, 12.8 * u), -55, 110, fill=color,
+              width=w)
+        return img.resize((size, size), Image.LANCZOS)
     if kind == "crop":
         d.line((4.2 * u, 2.0 * u, 4.2 * u, 11.8 * u), fill=color, width=w)
         d.line((2.0 * u, 4.2 * u, 11.8 * u, 4.2 * u), fill=color, width=w)
@@ -4045,6 +4055,239 @@ class AchievementsWindow(tk.Toplevel):
         self.after(60, lambda: set_rounded_region(self, S(12)))
 
 
+class HotkeyWindow(tk.Toplevel):
+    """快捷键录入：点一行，按下新组合即可。"""
+
+    ROLES = (("hotkey", "截图并提问"), ("fullscreen_hotkey", "全屏截图"),
+             ("attach_hotkey", "追加截图"), ("quit_hotkey", "退出程序"))
+
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.cfg = app.cfg
+        self._capturing = None
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(20), pady=(S(14), S(14)))
+
+        head = tk.Frame(body, bg=C["window"])
+        head.pack(fill="x", pady=(0, S(6)))
+        tk.Label(head, text="快捷键", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(15), "bold")).pack(side="left")
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.destroy())
+
+        tk.Label(body, text="点一行，然后按下新组合（至少一个 Ctrl/Alt/Shift）。",
+                 bg=C["window"], fg=C["dimmer"],
+                 font=(FONT_UI, F(11))).pack(anchor="w", pady=(0, S(8)))
+
+        self.rows = {}
+        for key, label in self.ROLES:
+            row = tk.Frame(body, bg=C["window"])
+            row.pack(fill="x", pady=S(3))
+            tk.Label(row, text=label, bg=C["window"], fg=C["dim"],
+                     font=(FONT_UI, F(12))).pack(side="left")
+            val = PillButton(row, str(self.cfg.get(key, "")), lambda k=key: self._start_capture(k),
+                             bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                             font=(FONT_UI, F(11)), padx=S(12), height=S(28),
+                             radius=S(14), min_width=S(160))
+            val.pack(side="right")
+            self.rows[key] = val
+
+        tk.Label(body, text="改动立即生效，会写入 config.json。", bg=C["window"],
+                 fg=C["dimmer"], font=(FONT_UI, F(10))).pack(anchor="w",
+                                                             pady=(S(8), 0))
+
+        self.update_idletasks()
+        w = max(S(400), self.winfo_reqwidth())
+        h = self.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 3}")
+        self.deiconify()
+        self.lift()
+        self.bind("<KeyPress>", self._on_key)
+        self.bind("<Escape>", lambda e: self._cancel_capture())
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.after(60, lambda: set_rounded_region(self, S(12)))
+
+    def _start_capture(self, key: str) -> None:
+        self._capturing = key
+        for k, btn in self.rows.items():
+            btn.itemconfigure(btn._text, text="按下新组合…" if k == key
+                              else str(self.cfg.get(k, "")))
+        try:
+            self.focus_force()
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+    def _cancel_capture(self) -> None:
+        self._capturing = None
+        for k, btn in self.rows.items():
+            try:
+                btn.itemconfigure(btn._text, text=str(self.cfg.get(k, "")))
+            except tk.TclError:
+                pass
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+
+    def _on_key(self, event) -> None:
+        if not self._capturing:
+            return
+        name = (event.keysym or "").lower()
+        if name in ("control_l", "control_r", "alt_l", "alt_r", "shift_l",
+                    "shift_r", "super_l", "super_r", "win_l", "win_r"):
+            return
+        parts = []
+        if event.state & 0x4:
+            parts.append("ctrl")
+        if event.state & 0x20000:
+            parts.append("alt")
+        if event.state & 0x1:
+            parts.append("shift")
+        if not parts:
+            self.app.toast("至少要搭配 Ctrl / Alt / Shift")
+            return
+        if name in ("escape",):
+            self._cancel_capture()
+            return
+        key = name if len(name) == 1 or name.startswith("f") else name
+        if name == "space":
+            key = "space"
+        elif name == "return":
+            key = "enter"
+        spec = "+".join(parts + [key])
+        try:
+            parse_hotkey(spec)
+        except ValueError:
+            self.app.toast("这个组合不支持，换一个")
+            return
+        self.cfg[self._capturing] = spec
+        save_config(self.cfg)
+        self._capturing = None
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        for k, btn in self.rows.items():
+            btn.itemconfigure(btn._text, text=str(self.cfg.get(k, "")))
+        self.app.rebind_hotkeys()
+
+
+class PresetWindow(tk.Toplevel):
+    """编辑提问条上的预设问题。"""
+
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.cfg = app.cfg
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(20), pady=(S(14), S(14)))
+
+        head = tk.Frame(body, bg=C["window"])
+        head.pack(fill="x", pady=(0, S(8)))
+        tk.Label(head, text="预设问题", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(15), "bold")).pack(side="left")
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.destroy())
+
+        tk.Label(body, text="这些文字会显示成提问条上的快捷按钮，点击即用。",
+                 bg=C["window"], fg=C["dimmer"],
+                 font=(FONT_UI, F(11))).pack(anchor="w", pady=(0, S(8)))
+
+        self.list_box = tk.Frame(body, bg=C["window"])
+        self.list_box.pack(fill="x")
+
+        add_row = tk.Frame(body, bg=C["window"])
+        add_row.pack(fill="x", pady=(S(10), 0))
+        self.entry = tk.Entry(add_row, bg=C["panel2"], fg=C["text"], bd=0,
+                              highlightthickness=0, insertbackground=C["text"],
+                              font=(FONT_UI, F(12)))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=S(6),
+                        padx=(0, S(8)))
+        self.entry.bind("<Return>", lambda e: self._add())
+        PillButton(add_row, "添加", self._add, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(11)),
+                   padx=S(14), height=S(28), radius=S(14)).pack(side="right")
+
+        self._render()
+
+        self.update_idletasks()
+        w = max(S(420), self.winfo_reqwidth())
+        h = self.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 3}")
+        self.deiconify()
+        self.lift()
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.after(60, lambda: set_rounded_region(self, S(12)))
+
+    def _presets(self) -> list:
+        return [p for p in (self.cfg.get("ask_presets") or []) if p]
+
+    def _render(self) -> None:
+        for child in self.list_box.winfo_children():
+            child.destroy()
+        presets = self._presets()
+        if not presets:
+            tk.Label(self.list_box, text="（还没有预设）", bg=C["window"],
+                     fg=C["dimmer"], font=(FONT_UI, F(11))).pack(anchor="w",
+                                                                 pady=S(4))
+        for i, text in enumerate(presets):
+            row = tk.Frame(self.list_box, bg=C["window"])
+            row.pack(fill="x", pady=S(2))
+            tk.Label(row, text=text, bg=C["window"], fg=C["dim"],
+                     font=(FONT_UI, F(12)), anchor="w").pack(side="left")
+            kill = tk.Label(row, text="✕", bg=C["window"], fg=C["dimmer"],
+                            font=(FONT_UI, F(11)), cursor="hand2")
+            kill.pack(side="right")
+            kill.bind("<Button-1>", lambda e, idx=i: self._remove(idx))
+
+    def _persist(self) -> None:
+        save_config(self.cfg)
+        self._render()
+
+    def _add(self) -> None:
+        text = self.entry.get().strip()
+        if not text:
+            return
+        presets = self._presets()
+        if text in presets:
+            self.app.toast("这个预设已经有了")
+            return
+        if len(presets) >= 10:
+            self.app.toast("最多 10 个预设")
+            return
+        presets.append(text)
+        self.cfg["ask_presets"] = presets
+        self.entry.delete(0, "end")
+        self._persist()
+        self.app.toast("已添加预设")
+
+    def _remove(self, idx: int) -> None:
+        presets = self._presets()
+        if 0 <= idx < len(presets):
+            presets.pop(idx)
+            self.cfg["ask_presets"] = presets
+            self._persist()
+
+
 class SettingsWindow(tk.Toplevel):
     """设置窗：分组排布，改动即时保存。"""
 
@@ -4159,6 +4402,21 @@ class SettingsWindow(tk.Toplevel):
                    bg=C["panel2"], hover=C["hover"], fg=C["accent"],
                    font=(FONT_UI, F(11)), padx=S(12), height=S(28),
                    radius=S(14), min_width=S(90)).pack(side="right")
+
+        row = self._row(body)
+        self._label(row, "快捷键")
+        PillButton(row, "修改  ›", lambda: HotkeyWindow(self, self.app),
+                   bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                   font=(FONT_UI, F(11)), padx=S(12), height=S(28),
+                   radius=S(14), min_width=S(90)).pack(side="right")
+
+        row = self._row(body)
+        self._label(row, "预设问题")
+        PillButton(row, f"{len(self.cfg.get('ask_presets') or [])} 个  ›",
+                   lambda: PresetWindow(self, self.app), bg=C["panel2"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(12), height=S(28), radius=S(14),
+                   min_width=S(90)).pack(side="right")
 
         row = self._row(body)
         self._label(row, "诊断")
@@ -4515,6 +4773,47 @@ def click_sound() -> bytes | None:
         log(traceback.format_exc())
         _CLICK_WAV = b""
     return _CLICK_WAV
+
+
+_SPEAK_PROC = None
+
+
+def speak_text(text: str) -> bool:
+    """用 Windows 自带 SAPI 朗读文本（PowerShell 调 System.Speech，无需额外依赖）。"""
+    global _SPEAK_PROC
+    text = (text or "").strip()
+    if not text:
+        return False
+    stop_speaking()
+    script = (
+        "Add-Type -AssemblyName System.Speech;"
+        "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+        "$s.Rate=0;$t=[Console]::In.ReadToEnd();"
+        "if($t.Trim().Length -gt 0){$s.Speak($t)}"
+    )
+    try:
+        _SPEAK_PROC = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        _SPEAK_PROC.stdin.write(text[:4000])
+        _SPEAK_PROC.stdin.close()
+        return True
+    except Exception:
+        log("朗读失败：\n" + traceback.format_exc())
+        return False
+
+
+def stop_speaking() -> None:
+    global _SPEAK_PROC
+    proc, _SPEAK_PROC = _SPEAK_PROC, None
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
 
 
 def play_click() -> None:
@@ -6212,6 +6511,13 @@ class ResultWindow(tk.Toplevel):
         self.btn_copy.pack(side="right", padx=(0, S(6)))
         ToolTip(self.btn_copy, "复制全文")
 
+        self.btn_speak = PillButton(bar, "", self._toggle_speak, bg=C["window"],
+                                    hover=C["hover"], fg=C["dim"], padx=0,
+                                    height=S(32), radius=S(16), min_width=S(32),
+                                    image=window_glyph("speaker", S(16)))
+        self.btn_speak.pack(side="right", padx=(0, S(4)))
+        ToolTip(self.btn_speak, "朗读回答（Ctrl+R）")
+
         self.btn_history = PillButton(bar, "", self._open_history,
                                        bg=C["window"], hover=C["hover"],
                                        fg=C["dim"], padx=0, height=S(32),
@@ -6334,6 +6640,7 @@ class ResultWindow(tk.Toplevel):
         self.bind("<F2>", lambda e: self._attach_capture())
         self.bind("<Control-f>", lambda e: (self._toggle_search(True), "break")[1])
         self.bind("<Control-t>", lambda e: (self.export_csv(), "break")[1])
+        self.bind("<Control-r>", lambda e: (self._toggle_speak(), "break")[1])
         self.bind("<Control-s>", lambda e: self.export_markdown())
         self.bind("<Control-Shift-S>", lambda e: self.export_card())
         self.bind("<Control-h>", lambda e: self._open_history())
@@ -6597,6 +6904,34 @@ class ResultWindow(tk.Toplevel):
             self.geometry(f"{w}x{int(h)}+{x}+{int(y)}")
 
     # ---------------- 动作入口 ----------------
+    def _plain_text(self) -> str:
+        """把 markdown 去掉符号，得到适合朗读的纯文本。"""
+        out = []
+        for line in self.doc.splitlines():
+            t = line.strip()
+            if t.startswith("```") or t.startswith("|"):
+                continue
+            t = re.sub(r"^#{1,6}\s*", "", t)
+            t = re.sub(r"^[-*+]\s+", "", t)
+            t = re.sub(r"^\d+\.\s+", "", t)
+            t = t.replace("**", "").replace("`", "").replace("~~", "")
+            t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
+            if t:
+                out.append(t)
+        return "。\n".join(out)
+
+    def _toggle_speak(self) -> None:
+        if _SPEAK_PROC is not None and _SPEAK_PROC.poll() is None:
+            stop_speaking()
+            self.app.toast("已停止朗读")
+            return
+        text = self._plain_text()
+        if not text.strip():
+            self.app.toast("还没有可朗读的内容")
+            return
+        if speak_text(text):
+            self.app.toast("正在朗读…再按一次停止")
+
     def _open_achievements(self) -> None:
         try:
             AchievementsWindow(self, self.app)
@@ -7373,6 +7708,7 @@ class ResultWindow(tk.Toplevel):
             pass
 
     def close(self) -> None:
+        stop_speaking()
         self.cancel.set()
         for pin in list(_PINNED):
             pin.close()
@@ -7565,6 +7901,13 @@ class App:
             self.role_by_id[hid] = role
             hid += 1
 
+        old = getattr(self, "_hotkeys", None)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:
+                pass
+            time.sleep(0.12)
         self._hotkeys = HotkeyThread(bindings, self.q)
         self._hotkeys.start()
         log(f"实际快捷键: {self.hotkey_map}")
@@ -7579,6 +7922,15 @@ class App:
             log("托盘初始化失败：\n" + traceback.format_exc())
             self._tray = None
         self.root.after(5000, self._hk_watch)
+
+    def rebind_hotkeys(self) -> None:
+        """改了快捷键之后重新注册（会先停掉旧线程）。"""
+        try:
+            self._start_hotkeys()
+            self.toast("快捷键已更新：" + ", ".join(self.hotkey_map.values()))
+        except Exception:
+            log("重挂快捷键失败：\n" + traceback.format_exc())
+            self.toast("快捷键更新失败，详见日志")
 
     def _hk_watch(self) -> None:
         """热键线程挂了就自动重挂，并告诉用户。"""
