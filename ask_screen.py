@@ -60,37 +60,10 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = Path(__file__).resolve().parent
     RES_DIR = BASE_DIR
-# 用户数据统一放 %APPDATA%\SnapAsk：源码运行和 exe 用同一份配置
-def _data_dir() -> Path:
-    base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
-    d = Path(base) / "SnapAsk" if base else (Path.home() / ".snapask")
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        return BASE_DIR
-    return d
-
-
-DATA_DIR = _data_dir()
-CONFIG_PATH = DATA_DIR / "config.json"
-LOG_PATH = DATA_DIR / "app.log"
-
-
-def _migrate_old_data() -> None:
-    """把旧版本放在程序目录旁的配置/统计/历史搬到数据目录（只搬一次）。"""
-    import shutil
-    for name in ("config.json", "stats.json", "history.jsonl"):
-        old = BASE_DIR / name
-        new = DATA_DIR / name
-        if old.exists() and old != new and not new.exists():
-            try:
-                shutil.copy2(old, new)
-                log(f"已迁移 {name} 到 {DATA_DIR}")
-            except Exception:
-                pass
-
-
-_migrate_old_data()
+from snapask.paths import (           # noqa: E402  数据目录与日志已拆到 snapask/paths.py
+    BASE_DIR, RES_DIR, DATA_DIR, CONFIG_PATH, LOG_PATH, STATS_PATH,
+    HISTORY_PATH, log, alive,
+)
 
 USER32 = ctypes.WinDLL("user32", use_last_error=True)
 KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -230,133 +203,17 @@ HOTKEY_FALLBACKS = {
 }
 
 # 取自 Harness 浅色主题 token（--dsw-alias-*）：白底、墨色文字、发丝线、品牌蓝
-C = {
-    "window": "#ffffff",      # --dsw-alias-bg-base
-    "bg": "#ffffff",
-    "panel": "#ffffff",
-    "panel2": "#f4f5f7",
-    "subtle": "#f9fafb",      # --dsw-static-neutral-bluish-50
-    "hover": "#f1f3f5",       # --dsw-static-neutral-bluish-75
-    "border": "#e3e5e9",      # #0000001f 合成到白底
-    "hairline": "#f0f1f3",    # #0000000a
-    "text": "#0f1115",        # --dsw-alias-label-primary
-    "dim": "#61666b",         # --dsw-alias-label-secondary
-    "dimmer": "#adb2b8",      # --dsw-alias-label-caption
-    "accent": "#4d6bfe",      # DeepSeek 品牌蓝
-    "accent_hover": "#3f5ce6",
-    "accent2": "#4d6bfe",
-    "accent_soft": "#eef2ff",
-    "ok": "#22c55e",
-    "err": "#ec1313",
-    "code_bg": "#f5f6f8",
-}
+from snapask.theme import (           # noqa: E402  配色与缩放已拆到 snapask/theme.py
+    C, THEME_LIGHT, THEME_DARK, S, F, set_font_scale, set_theme,
+    on_theme_change,
+)
 
-THEME_LIGHT = dict(C)
-THEME_DARK = {
-    "window": "#1b1d21",
-    "bg": "#1b1d21",
-    "panel": "#1b1d21",
-    "panel2": "#26292e",
-    "subtle": "#20232a",
-    "hover": "#2a2e34",
-    "border": "#3a3f46",
-    "hairline": "#32363c",
-    "text": "#e9ecf1",
-    "dim": "#a2a9b4",
-    "dimmer": "#6f7681",
-    "accent": "#6c8bff",
-    "accent_hover": "#5878f0",
-    "accent2": "#6c8bff",
-    "accent_soft": "#252c44",
-    "ok": "#3ddc84",
-    "err": "#ff5a5a",
-    "code_bg": "#22252b",
-}
-DARK = False
-
-
-def set_theme(dark: bool) -> None:
-    """切换配色；已创建的窗口由 App.apply_theme_live() 负责重建。"""
-    global DARK
-    DARK = bool(dark)
-    C.clear()
-    C.update(THEME_DARK if DARK else THEME_LIGHT)
-    try:
-        _ICON_CACHE.clear()
-    except Exception:
-        pass
-    try:
-        _PHOTO_CACHE.clear()
-    except Exception:
-        pass
-
-
-_SCALE: float | None = None
-
-
-def _system_scale() -> float:
-    try:
-        hdc = USER32.GetDC(None)
-        dpi = GDI32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
-        USER32.ReleaseDC(None, hdc)
-        if dpi:
-            return max(1.0, dpi / 96.0)
-    except Exception:
-        pass
-    return 1.0
-
-
-def S(value: float) -> int:
-    """逻辑像素 -> 当前 DPI 下的物理像素。"""
-    global _SCALE
-    if _SCALE is None:
-        _SCALE = _system_scale()
-    return max(1, int(round(value * _SCALE)))
-
-
-_FONT_SCALE = 1.0
-
-
-def F(logical: float) -> int:
-    """逻辑字号 -> Tk 负像素值，可被 font_scale 整体缩放。"""
-    px = S(logical) * _FONT_SCALE
-    return -max(8, int(round(px)))
-
-
-def set_font_scale(value: float) -> None:
-    global _FONT_SCALE
-    try:
-        _FONT_SCALE = max(0.7, min(1.4, float(value)))
-    except (TypeError, ValueError):
-        _FONT_SCALE = 1.0
-
+import snapask.theme as theme          # noqa: E402
 
 DEFAULT_HINT = ("拖动框选区域　·　双击整屏　·　"
                 "Ctrl+Shift+L 滚动长截图　·　右键 / Esc 取消")
 FONT_UI = "Microsoft YaHei UI"
 FONT_MONO = "Cascadia Mono"
-
-
-def log(msg: str) -> None:
-    """写一行日志；pythonw 下没有控制台，出问题看 app.log。"""
-    line = f"[{time.strftime('%H:%M:%S')}] {msg}\n"
-    try:
-        with LOG_PATH.open("a", encoding="utf-8") as f:
-            f.write(line)
-    except OSError:
-        pass
-
-
-def alive(widget) -> bool:
-    """安全判断控件是否还存在（已 destroy 的控件再访问会抛 TclError）。"""
-    if widget is None:
-        return False
-    try:
-        return bool(widget.winfo_exists())
-    except tk.TclError:
-        return False
-
-
 def setup_named_fonts() -> None:
     """把 Tk 的命名字体统一成界面字体（输入法预编辑文字用的是 TkDefaultFont）。"""
     try:
@@ -381,6 +238,10 @@ def enable_dpi_awareness() -> None:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:
             pass
+    try:
+        theme._SCALE = None          # 设了 DPI 感知后重新探测缩放
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------
@@ -2253,6 +2114,20 @@ def send_photo(size: int, fill: str) -> "ImageTk.PhotoImage":
 
 
 _ICON_CACHE = {}
+
+
+def _clear_theme_caches() -> None:
+    try:
+        _PHOTO_CACHE.clear()
+    except Exception:
+        pass
+    try:
+        _ICON_CACHE.clear()
+    except Exception:
+        pass
+
+
+on_theme_change(_clear_theme_caches)
 
 
 def copy_icon(size: int, color: str | None = None) -> Image.Image:
@@ -5851,7 +5726,7 @@ class AskBar(tk.Toplevel):
         try:
             hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
             enable_custom_shadow(self, radius=S(12), spread=S(14), alpha=110)
-            dark = ctypes.c_int(1 if DARK else 0)
+            dark = ctypes.c_int(1 if theme.DARK else 0)
             DWM.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
             enable_custom_shadow(self, radius=S(12), spread=S(14), alpha=110)
             self._apply_round_region()
@@ -6612,7 +6487,6 @@ def set_startup(on: bool) -> bool:
         return False
 
 
-HISTORY_PATH = DATA_DIR / "history.jsonl"
 
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tif",
@@ -6700,7 +6574,6 @@ def history_load(limit: int = 400) -> list:
     return out[-limit:][::-1]
 
 
-STATS_PATH = DATA_DIR / "stats.json"
 
 ACHIEVEMENTS = (
     ("first_capture", "初次相遇", "完成第一次截图提问", lambda s: s.get("captures", 0) >= 1),
@@ -7128,9 +7001,9 @@ class ResultWindow(tk.Toplevel):
             ex = USER32.GetWindowLongW(hwnd, -20)
             USER32.SetWindowLongW(hwnd, -20, ex | 0x00040000)  # WS_EX_APPWINDOW
             USER32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
-            dark = ctypes.c_int(1 if DARK else 0)
+            dark = ctypes.c_int(1 if theme.DARK else 0)
             DWM.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
-            if DARK:
+            if theme.DARK:
                 try:
                     backdrop = ctypes.c_int(2)      # DWMSBT_MAINWINDOW (Mica)
                     DWM.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), 4)
