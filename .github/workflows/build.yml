@@ -1,0 +1,33 @@
+﻿name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow requests pyinstaller
+      - name: Build exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed ^
+            --name SnapAsk --icon icon.ico ^
+            --add-data "icon.ico;." --add-data "icon.png;." ask_screen.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnapAsk-exe
+          path: dist/SnapAsk.exe
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SnapAsk.exe
