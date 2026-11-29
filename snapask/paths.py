@@ -21,13 +21,29 @@ else:
 
 
 def _data_dir() -> Path:
-    base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
-    d = Path(base) / "SnapAsk" if base else (Path.home() / ".snapask")
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        return BASE_DIR
-    return d
+    """数据目录优先级：环境变量 SNAPASK_DATA → 程序目录下的 data/ → %APPDATA%。
+
+    默认放在程序目录，这样整个项目（含配置、历史、日志）都在同一块盘上，
+    不额外占用 C 盘；从别的盘运行只读目录时自动退回 APPDATA。
+    """
+    env = os.environ.get("SNAPASK_DATA")
+    candidates = []
+    if env:
+        candidates.append(Path(env))
+    candidates.append(BASE_DIR / "data")
+    appdata = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "SnapAsk")
+    for d in candidates:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".writable"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return d
+        except Exception:
+            continue
+    return BASE_DIR
 
 
 DATA_DIR = _data_dir()
@@ -61,17 +77,29 @@ def alive(widget) -> bool:
 
 
 def _migrate_old_data() -> None:
-    """把旧版本放在程序目录旁的配置/统计/历史搬到数据目录（只搬一次）。"""
+    """把旧位置的配置/统计/历史搬到数据目录（只搬一次）。
+
+    会依次检查：APPDATA 下的 SnapAsk、程序目录根，把缺失的文件补过来。
+    """
     import shutil
-    for name in ("config.json", "stats.json", "history.jsonl"):
-        old = BASE_DIR / name
+    legacy_dirs = []
+    appdata = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+    if appdata:
+        legacy_dirs.append(Path(appdata) / "SnapAsk")
+    legacy_dirs.append(BASE_DIR)
+    for name in ("config.json", "stats.json", "history.jsonl", "app.log"):
         new = DATA_DIR / name
-        if old.exists() and old != new and not new.exists():
-            try:
-                shutil.copy2(old, new)
-                log(f"已迁移 {name} 到 {DATA_DIR}")
-            except Exception:
-                pass
+        if new.exists():
+            continue
+        for legacy in legacy_dirs:
+            old = legacy / name
+            if old.exists() and old.resolve() != new.resolve():
+                try:
+                    shutil.copy2(old, new)
+                    log(f"已迁移 {name}：{legacy} → {DATA_DIR}")
+                    break
+                except Exception:
+                    continue
 
 
 _migrate_old_data()
