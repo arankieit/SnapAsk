@@ -1037,6 +1037,7 @@ class CaptureOverlay(tk.Toplevel):
         self._clear_photo = None
         self._clear_rect = None
         self._dim_photo = None
+        self._alpha = None
         self.dims = [
             cv.create_rectangle(0, 0, 0, 0, fill="#000000", outline="", stipple="gray50")
             for _ in range(4)
@@ -1123,7 +1124,13 @@ class CaptureOverlay(tk.Toplevel):
                      self.loupe[0], self.loupe_img, self.loupe_v, self.loupe_h):
             cv.itemconfigure(item, state="hidden")
 
-        self.attributes("-alpha", 0.45)
+        if self._alpha != 0.45:
+            self.attributes("-alpha", 0.45)
+            self._alpha = 0.45
+        try:
+            self.update_idletasks()      # 先把首帧画完，避免出现"半成品"的一帧
+        except tk.TclError:
+            pass
         try:
             px, py = self.winfo_pointerxy()
             self._mx, self._my = px - self.vx, py - self.vy
@@ -1137,7 +1144,9 @@ class CaptureOverlay(tk.Toplevel):
     def show(self, image, on_done, on_cancel, magnifier=True, hint=None,
              on_longshot=None) -> None:
         self._dim_mode = False
-        self.attributes("-alpha", 1.0)
+        if self._alpha != 1.0:
+            self.attributes("-alpha", 1.0)
+            self._alpha = 1.0
         self.canvas.itemconfigure(self.image_item, state="normal")
         for item in self.dims:
             self.canvas.itemconfigure(item, state="normal")
@@ -1235,10 +1244,7 @@ class CaptureOverlay(tk.Toplevel):
             self.withdraw()
         except tk.TclError:
             pass
-        try:
-            self.attributes("-alpha", 1.0)
-        except tk.TclError:
-            pass
+
 
     # ---------------- 交互 ----------------
     def _schedule(self) -> None:
@@ -1675,6 +1681,9 @@ class MarkdownView(tk.Frame):
         self.text.bind("<MouseWheel>", self._on_wheel)
 
         self.use_cards = True
+        self._at_bottom = True
+        self.text.bind("<Button-1>", lambda e: self.after(30, self._check_bottom),
+                       add="+")
         self._last_md = ""
         self._has_cards = False
         self._resize_job = None
@@ -1682,6 +1691,25 @@ class MarkdownView(tk.Frame):
 
         self._tags()
         self.text.configure(state="disabled")
+
+    def _check_bottom(self) -> None:
+        try:
+            self._at_bottom = self.text.yview()[1] > 0.985
+        except tk.TclError:
+            pass
+
+    def is_at_bottom(self) -> bool:
+        try:
+            return self.text.yview()[1] > 0.985
+        except tk.TclError:
+            return True
+
+    def scroll_to_bottom(self) -> None:
+        try:
+            self.text.see("end")
+            self._at_bottom = True
+        except tk.TclError:
+            pass
 
     def _on_text_configure(self, _e=None) -> None:
         if not self._has_cards:
@@ -2155,6 +2183,12 @@ def window_glyph(kind: str, size: int, color: str | None = None) -> Image.Image:
         pad = S * 0.26
         d.rounded_rectangle((pad, pad, S - pad, S - pad), radius=S * 0.10,
                             fill=color)
+    elif kind == "down":
+        w2 = max(2, int(S * 0.085))
+        c = S / 2
+        arm = S * 0.20
+        d.line((c - arm, c - arm * 0.45, c, c + arm * 0.55), fill=color, width=w2)
+        d.line((c + arm, c - arm * 0.45, c, c + arm * 0.55), fill=color, width=w2)
     elif kind == "history":
         w2 = max(2, int(S * 0.075))
         c = S / 2
@@ -4312,8 +4346,11 @@ class AskBar(tk.Toplevel):
         w = min(max(S(600), self.winfo_reqwidth()), sw - S(40))
         h = self.winfo_reqheight()
         if self._moved:
-            x = min(max(S(8), self.winfo_x()), max(S(8), sw - w - S(8)))
-            y = min(max(S(8), self.winfo_y()), max(S(8), sh - h - S(8)))
+            wx0, wy0, ww0, wh0 = work_area()
+            x = min(max(wx0 + S(8), self.winfo_x()),
+                    max(wx0 + S(8), wx0 + ww0 - w - S(8)))
+            y = min(max(wy0 + S(8), self.winfo_y()),
+                    max(wy0 + S(8), wy0 + wh0 - h - S(8)))
         else:
             x, y = self._position(w, h, self.bbox)
         self.geometry(f"{w}x{h}+{x}+{y}")
@@ -4337,6 +4374,7 @@ class AskBar(tk.Toplevel):
         return ImageTk.PhotoImage(base)
 
     def _position(self, w, h, bbox):
+        wx, wy, ww, wh = work_area()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         if bbox:
             x1, y1, x2, y2 = bbox
@@ -4347,11 +4385,11 @@ class AskBar(tk.Toplevel):
             x = cx - w // 2
         else:
             x = x1
-        x = max(S(16), min(x, sw - w - S(16)))
+        x = max(wx + S(12), min(x, wx + ww - w - S(12)))
         y = y2 + S(12)
-        if y + h > sh - S(24):
+        if y + h > wy + wh - S(12):
             y = y1 - h - S(12)
-        y = max(S(16), min(y, sh - h - S(24)))
+        y = max(wy + S(8), min(y, wy + wh - h - S(8)))
         return int(x), int(y)
 
     def _apply_round_region(self) -> None:
@@ -5102,6 +5140,36 @@ def set_startup(on: bool) -> bool:
 HISTORY_PATH = BASE_DIR / "history.jsonl"
 
 
+_CLIP_IGNORE_OWNERS = ("snippingtool", "screensketch", "snipsketch",
+                       "screenclip", "截图工具")
+
+
+def clipboard_owner_exe() -> str:
+    """当前剪贴板内容所属进程的 exe 名（小写，取不到返回空串）。"""
+    try:
+        import ctypes.wintypes as _wt
+        hwnd = USER32.GetClipboardOwner()
+        if not hwnd:
+            return ""
+        pid = _wt.DWORD()
+        USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        k32 = KERNEL32
+        k32.OpenProcess.restype = _wt.HANDLE
+        k32.OpenProcess.argtypes = [_wt.DWORD, _wt.BOOL, _wt.DWORD]
+        h = k32.OpenProcess(0x1000, False, pid.value)
+        if not h:
+            return ""
+        buf = ctypes.create_unicode_buffer(512)
+        size = _wt.DWORD(512)
+        ok = k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+        k32.CloseHandle(h)
+        return Path(buf.value).name.lower() if ok else ""
+    except Exception:
+        return ""
+
+
 def _thumb_b64(image) -> str:
     """把截图缩成小 JPEG 存进历史，控制文件体积。"""
     try:
@@ -5275,6 +5343,7 @@ class ResultWindow(tk.Toplevel):
         self._geo_job = None
         self._live_job = None
         self._sound_t = 0.0
+        self._follow = True
 
         self.withdraw()
         self.title("截问 SnapAsk")
@@ -5376,7 +5445,6 @@ class ResultWindow(tk.Toplevel):
         self._models = [m for m in (self.cfg.get("models") or []) if m] or \
             [self.client.model]
         self._menu = None
-        threading.Thread(target=self._load_models, daemon=True).start()
 
         tk.Frame(card, bg=C["hairline"], height=1).pack(fill="x")
 
@@ -5419,10 +5487,24 @@ class ResultWindow(tk.Toplevel):
         if self._borderless:
             self.after(80, lambda: self._build_resize_grips(card))
 
+        # 右下角悬浮的「回到底部」按钮
+        self.btn_bottom = PillButton(
+            self.view, "", self._scroll_to_bottom, bg=C["window"],
+            hover=C["panel2"], fg=C["dim"], padx=0, height=S(34),
+            radius=S(17), min_width=S(34),
+            image=window_glyph("down", S(15)), outline=C["border"])
+        self.btn_bottom.place(relx=1.0, rely=1.0, anchor="se",
+                              x=-S(40), y=-S(14))
+        ToolTip(self.btn_bottom, "回到最新")
+        self.btn_bottom.place_forget()
+
+        self.after(600, self._watch_bottom)
+
         self._selbar = SelToolbar(self, self._quote_selection, self.copy_selection)
         self._sel_text = ""
         self.view.text.bind("<ButtonPress-1>", lambda e: self._selbar.hide(), add="+")
         self.view.text.bind("<ButtonRelease-1>", self._on_text_release, add="+")
+        self.view.text.bind("<MouseWheel>", self._on_wheel_follow, add="+")
         self.view.text.bind("<MouseWheel>", lambda e: self._selbar.hide(), add="+")
         self.bind("<Configure>", self._on_win_configure, add="+")
 
@@ -5925,6 +6007,45 @@ class ResultWindow(tk.Toplevel):
         if event.widget is self:
             self._selbar.hide()
 
+    def _on_wheel_follow(self, event) -> None:
+        try:
+            if event.delta > 0:
+                self._follow = False
+            elif self.view.is_at_bottom():
+                self._follow = True
+        except tk.TclError:
+            return
+        self.view.text.after(60, self._refresh_bottom_btn)
+
+    def _watch_bottom(self) -> None:
+        if not alive(self):
+            return
+        try:
+            self._refresh_bottom_btn()
+        except Exception:
+            pass
+        try:
+            self.after(300, self._watch_bottom)
+        except tk.TclError:
+            pass
+
+    def _refresh_bottom_btn(self) -> None:
+        try:
+            self.update_idletasks()
+            if self.view.is_at_bottom():
+                self.btn_bottom.place_forget()
+            else:
+                self.btn_bottom.place(relx=1.0, rely=1.0, anchor="se",
+                                      x=-S(40), y=-S(14))
+                self.btn_bottom.lift()
+        except tk.TclError:
+            pass
+
+    def _scroll_to_bottom(self) -> None:
+        self._follow = True
+        self.view.scroll_to_bottom()
+        self.after(70, self._refresh_bottom_btn)
+
     def _on_text_release(self, event) -> None:
         self.after(10, lambda: self._maybe_show_selbar(event.x_root, event.y_root))
 
@@ -6053,6 +6174,9 @@ class ResultWindow(tk.Toplevel):
         if delta:
             self.doc += delta
             self.view.render(self.doc)
+            if self._follow:
+                self.view.scroll_to_bottom()
+            self._refresh_bottom_btn()
             self._schedule_live_fit()
             if self.cfg.get("typing_sound") and delta.strip():
                 now = time.perf_counter()
@@ -6096,6 +6220,9 @@ class ResultWindow(tk.Toplevel):
             if self.doc.count(mark) % 2:
                 self.doc += mark
         self.view.render(self.doc)
+        self._follow = True
+        self.view.scroll_to_bottom()
+        self._refresh_bottom_btn()
         self._save_history(self.doc)
 
         try:
@@ -6171,7 +6298,9 @@ class ResultWindow(tk.Toplevel):
         if not question:
             question = str(self.cfg.get("attach_prompt")
                            or "结合前面的内容，说明这张截图。")
+        self._follow = True
         self._start_turn(question, images)
+        self.after(40, self._scroll_to_bottom)
 
     def regenerate(self) -> None:
         if self.busy:
@@ -6651,9 +6780,13 @@ class App:
                     img = None
                 if img is not None and img.width >= 8 and img.height >= 8:
                     sig = self._clip_signature(img)
-                    if sig and sig != getattr(self, "_clip_seen", ""):
+                    fresh = bool(sig) and sig != getattr(self, "_clip_seen", "")
+                    if fresh:
                         self._clip_seen = sig
-                        self._open_askbar_from_clip(img)
+                        owner = clipboard_owner_exe()
+                        ignored = any(o in owner for o in _CLIP_IGNORE_OWNERS)
+                        if not ignored:
+                            self._open_askbar_from_clip(img)
         except Exception:
             log("剪贴板监听失败：\n" + traceback.format_exc())
         try:
