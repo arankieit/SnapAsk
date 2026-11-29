@@ -2500,6 +2500,23 @@ class ToggleSwitch(tk.Canvas):
         self._knob = self.create_image(self._knob_x(), S(2), anchor="nw",
                                        image=self._knob_photo)
         self.bind("<Button-1>", self._click)
+        self.configure(takefocus=1, highlightthickness=0)
+        self.bind("<space>", self._key_toggle)
+        self.bind("<Return>", self._key_toggle)
+        self.bind("<FocusIn>", lambda e: self._focus_ring(True))
+        self.bind("<FocusOut>", lambda e: self._focus_ring(False))
+
+    def _key_toggle(self, _e=None) -> str:
+        self._click()
+        return "break"
+
+    def _focus_ring(self, on: bool) -> None:
+        try:
+            self.configure(highlightthickness=S(2) if on else 0,
+                           highlightbackground=C["accent"],
+                           highlightcolor=C["accent"])
+        except tk.TclError:
+            pass
 
     def _knob_x(self) -> int:
         span = self._sw - self._d - S(4)
@@ -4182,6 +4199,141 @@ class HotkeyWindow(tk.Toplevel):
         self.app.rebind_hotkeys()
 
 
+class LongShotPreview(tk.Toplevel):
+    """长截图预览：可裁掉顶部/底部若干屏，或重截后再用。"""
+
+    def __init__(self, master, app, image, bbox, on_done, on_retry):
+        super().__init__(master)
+        self.app = app
+        self.image = image
+        self.bbox = bbox
+        self.on_done = on_done
+        self.on_retry = on_retry
+        self.screen_h = max(1, int(bbox[3]) - int(bbox[1]))
+        self._top_screens = 0
+        self._bottom_screens = 0
+        self._photo = None
+
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=C["window"])
+
+        body = tk.Frame(self, bg=C["window"])
+        body.pack(fill="both", expand=True, padx=S(14), pady=(S(12), S(12)))
+
+        head = tk.Frame(body, bg=C["window"])
+        head.pack(fill="x", pady=(0, S(8)))
+        tk.Label(head, text="长截图预览", bg=C["window"], fg=C["text"],
+                 font=(FONT_UI, F(14), "bold")).pack(side="left")
+        self.size_lbl = tk.Label(head, text="", bg=C["window"], fg=C["dimmer"],
+                                 font=(FONT_UI, F(11)))
+        self.size_lbl.pack(side="left", padx=(S(10), 0))
+        close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
+                         font=(FONT_UI, F(12)), cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.destroy())
+
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        max_w, max_h = int(sw * 0.62), int(sh * 0.60)
+        self.scale = min(1.0, max_w / self.image.width,
+                         max_h / self.image.height)
+        disp_w = max(120, int(self.image.width * self.scale))
+        disp_h = max(80, int(self.image.height * self.scale))
+
+        self.canvas = tk.Canvas(body, width=disp_w, height=disp_h,
+                                bg=C["panel2"], highlightthickness=0)
+        self.canvas.pack()
+
+        ctrl = tk.Frame(body, bg=C["window"])
+        ctrl.pack(fill="x", pady=(S(10), 0))
+        PillButton(ctrl, "顶部 -", lambda: self._trim(-1, 0),
+                   bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                   font=(FONT_UI, F(11)), padx=S(10), height=S(28),
+                   radius=S(14)).pack(side="left")
+        PillButton(ctrl, "顶部 +", lambda: self._trim(1, 0),
+                   bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                   font=(FONT_UI, F(11)), padx=S(10), height=S(28),
+                   radius=S(14)).pack(side="left", padx=(S(4), S(12)))
+        PillButton(ctrl, "底部 -", lambda: self._trim(0, -1),
+                   bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                   font=(FONT_UI, F(11)), padx=S(10), height=S(28),
+                   radius=S(14)).pack(side="left")
+        PillButton(ctrl, "底部 +", lambda: self._trim(0, 1),
+                   bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                   font=(FONT_UI, F(11)), padx=S(10), height=S(28),
+                   radius=S(14)).pack(side="left", padx=(S(4), 0))
+
+        foot = tk.Frame(body, bg=C["window"])
+        foot.pack(fill="x", pady=(S(10), 0))
+        PillButton(foot, "重截", self._retry, bg=C["panel2"], hover=C["hover"],
+                   fg=C["dim"], font=(FONT_UI, F(11)), padx=S(14),
+                   height=S(30), radius=S(15)).pack(side="left")
+        PillButton(foot, "完成", self._finish, bg=C["accent_soft"],
+                   hover="#dfe6ff", fg=C["accent"], font=(FONT_UI, F(12)),
+                   padx=S(16), height=S(30), radius=S(15)).pack(side="right")
+        self.trim_lbl = tk.Label(foot, text="", bg=C["window"], fg=C["dimmer"],
+                                 font=(FONT_UI, F(11)))
+        self.trim_lbl.pack(side="right", padx=(0, S(12)))
+
+        self._redraw()
+        self.update_idletasks()
+        w = self.winfo_reqwidth()
+        h = self.winfo_reqheight()
+        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        self.deiconify()
+        self.lift()
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.after(60, lambda: set_rounded_region(self, S(12)))
+
+    def _current(self):
+        top = self._top_screens * self.screen_h
+        bottom = self._bottom_screens * self.screen_h
+        h = self.image.height - top - bottom
+        if h < 40:
+            return self.image
+        return self.image.crop((0, top, self.image.width, top + h))
+
+    def _redraw(self) -> None:
+        img = self._current()
+        disp = img
+        if self.scale < 1:
+            disp = img.resize((max(1, int(img.width * self.scale)),
+                               max(1, int(img.height * self.scale))),
+                              Image.LANCZOS)
+        self._photo = ImageTk.PhotoImage(disp)
+        self.canvas.delete("all")
+        self.canvas.configure(width=disp.width, height=disp.height)
+        self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
+        self.size_lbl.configure(text=f"{img.width} x {img.height}")
+        trimmed = self._top_screens or self._bottom_screens
+        self.trim_lbl.configure(
+            text=f"已裁 上{self._top_screens} 下{self._bottom_screens}" if trimmed else "")
+
+    def _trim(self, dt: int, db: int) -> None:
+        old_top, old_bottom = self._top_screens, self._bottom_screens
+        self._top_screens = max(0, self._top_screens + dt)
+        self._bottom_screens = max(0, self._bottom_screens + db)
+        if self._current().height < 40:
+            self._top_screens, self._bottom_screens = old_top, old_bottom
+            return
+        self._redraw()
+        self.update_idletasks()
+        self.geometry(f"{max(self.winfo_width(), self.winfo_reqwidth())}"
+                      f"x{self.winfo_reqheight()}+{self.winfo_x()}+{self.winfo_y()}")
+
+    def _retry(self) -> None:
+        bbox = self.bbox
+        self.destroy()
+        self.on_retry(bbox)
+
+    def _finish(self) -> None:
+        img = self._current()
+        self.destroy()
+        self.on_done(img)
+
+
 class PresetWindow(tk.Toplevel):
     """编辑提问条上的预设问题。"""
 
@@ -4310,7 +4462,22 @@ class SettingsWindow(tk.Toplevel):
         self.attributes("-topmost", True)
         self.configure(bg=C["window"])
 
-        body = tk.Frame(self, bg=C["window"])
+        self._scroll_canvas = tk.Canvas(self, bg=C["window"],
+                                        highlightthickness=0, bd=0)
+        self._scroll_canvas.pack(fill="both", expand=True)
+        self._scroll_inner = tk.Frame(self._scroll_canvas, bg=C["window"])
+        self._scroll_win = self._scroll_canvas.create_window(
+            0, 0, window=self._scroll_inner, anchor="nw")
+        self._scroll_inner.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.configure(
+                scrollregion=self._scroll_canvas.bbox("all")))
+        self._scroll_canvas.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.itemconfigure(self._scroll_win,
+                                                        width=e.width))
+
+        body = tk.Frame(self._scroll_inner, bg=C["window"])
         body.pack(fill="both", expand=True, padx=S(22), pady=(S(16), S(14)))
 
         # ---------- 标题 ----------
@@ -4446,14 +4613,17 @@ class SettingsWindow(tk.Toplevel):
 
         self._refresh()
         self.update_idletasks()
-        w = max(S(360), self.winfo_reqwidth())
-        h = self.winfo_reqheight()
+        w = max(S(360), self._scroll_inner.winfo_reqwidth())
+        h = self._enable_scroll()
         sw_, sh_ = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{(sw_ - w) // 2}+{(sh_ - h) // 2}")
+        self.geometry(f"{w}x{h}+{(sw_ - w) // 2}+{max(0, (sh_ - h) // 2)}")
         self.deiconify()
         self.lift()
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self._save())
+        self.bind("<Tab>", lambda e: self._focus_next(1))
+        self.bind("<Shift-Tab>", lambda e: self._focus_next(-1))
+        self.bind("<ISO_Left_Tab>", lambda e: self._focus_next(-1))
         self.after(30, lambda: apply_popup_chrome(self))
         self.after(60, lambda: set_rounded_region(self, S(12)))
 
@@ -4538,6 +4708,28 @@ class SettingsWindow(tk.Toplevel):
         except Exception:
             pass
 
+    def _enable_scroll(self) -> int:
+        """内容超出屏幕高度时限制窗口高度并启用滚轮，返回最终高度。"""
+        try:
+            inner_h = self._scroll_inner.winfo_reqheight()
+            avail = int(self.winfo_screenheight() * 0.86)
+            if inner_h <= avail:
+                return inner_h
+            self._scroll_canvas.configure(height=avail)
+            self._scroll_canvas.configure(
+                scrollregion=(0, 0, max(1, self._scroll_inner.winfo_reqwidth()),
+                              inner_h))
+
+            def _wheel(e):
+                self._scroll_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+                return "break"
+
+            self._scroll_canvas.bind("<MouseWheel>", _wheel)
+            return avail
+        except Exception:
+            log(traceback.format_exc())
+            return self._scroll_inner.winfo_reqheight()
+
     def _export_diagnostic(self) -> None:
         """把日志、脱敏配置、系统信息打成一个 zip，方便排查问题。"""
         try:
@@ -4566,6 +4758,24 @@ class SettingsWindow(tk.Toplevel):
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
             self.app.toast(f"导出失败：{exc}")
+
+    def _focus_next(self, delta: int) -> str:
+        """Tab / Shift+Tab 在开关之间移动焦点，空格切换。"""
+        order = [self.toggle_btns[k] for k, _ in self.TOGGLES if k in self.toggle_btns]
+        order.append(self.startup_btn)
+        if not order:
+            return "break"
+        cur = self.focus_get()
+        try:
+            idx = order.index(cur)
+        except ValueError:
+            idx = -1
+        idx = (idx + delta) % len(order)
+        try:
+            order[idx].focus_force()
+        except tk.TclError:
+            pass
+        return "break"
 
     def _refresh_startup(self) -> None:
         self.startup_btn.set(startup_enabled(), animate=False)
@@ -8054,9 +8264,21 @@ class App:
             if shot is None:
                 self.toast("长截图失败：这块区域可能不是可滚动内容", error=True)
                 return
-            self._on_region_grabbed((bbox[0], bbox[1],
-                                     bbox[0] + max(4, shot.width),
-                                     bbox[1] + max(4, shot.height)), attach, shot)
+            out_bbox = (bbox[0], bbox[1], bbox[0] + max(4, shot.width),
+                        bbox[1] + max(4, shot.height))
+
+            def _use(img, box=out_bbox):
+                self._on_region_grabbed(box, attach, img)
+
+            def _retry(box):
+                self.after(120, lambda: self._start_longshot(box, attach))
+
+            try:
+                LongShotPreview(self.root, self, shot, bbox,
+                                on_done=_use, on_retry=_retry)
+            except Exception:
+                log("长截图预览失败：\n" + traceback.format_exc())
+                _use(shot)
 
     # ---------- 截图 ----------
     def begin_capture(self, fullscreen: bool, attach: bool = False) -> None:
