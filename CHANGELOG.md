@@ -32,6 +32,7 @@
   - `snapask/theme.py`：配色、DPI/字号缩放、主题切换监听
   - `snapask/paths.py`：数据目录、日志、控件存活判断
   - `snapask/textutil.py`：JSON 宽松解析、HTTP 错误翻译、图片编码、截图相似度
+  - `snapask/windows.py`：历史 / 成就 / 快捷键 / 预设 四个独立窗口（通过 `install()` 注入主文件命名空间）
 - `ask_screen.py` 仍是入口，打包与分发方式不变
 
 ### 体验补充（v1.0.0 迭代）
