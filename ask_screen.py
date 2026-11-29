@@ -205,6 +205,9 @@ DEFAULTS = {
     "askbar_idle_sec": 25,
     "image_max_px": 1400,
     "overlay_prewarm": True,
+    "ollama_base": "http://127.0.0.1:11434",
+    "ollama_model": "qwen2.5vl:7b",
+    "ollama_fallback": True,
     "history_enabled": True,
     "persona": "正经",
     "personas": {
@@ -756,6 +759,84 @@ class ApiError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
+
+
+class OllamaClient:
+    """本地 ollama 兜底：断网或没配 Key 时也能用（需要本地已装模型）。"""
+
+    def __init__(self, base: str, model: str):
+        self.base = (base or "http://127.0.0.1:11434").rstrip("/")
+        self.model = model or "qwen2.5vl:7b"
+        self.key = "local"
+        self.max_tokens = 2048
+
+    @staticmethod
+    def _to_ollama(messages) -> list:
+        out = []
+        for m in messages:
+            content = m.get("content")
+            if isinstance(content, str):
+                out.append({"role": m["role"], "content": content})
+                continue
+            texts, images = [], []
+            for part in content or []:
+                if part.get("type") == "text":
+                    texts.append(part.get("text", ""))
+                elif part.get("type") == "image_url":
+                    url = (part.get("image_url") or {}).get("url", "")
+                    if url.startswith("data:") and "," in url:
+                        images.append(url.split(",", 1)[1])
+            item = {"role": m["role"], "content": "\n".join(texts)}
+            if images:
+                item["images"] = images
+            out.append(item)
+        return out
+
+    def chat_stream(self, messages, on_delta, cancel):
+        payload = {"model": self.model, "messages": self._to_ollama(messages),
+                   "stream": True}
+        try:
+            with requests.post(f"{self.base}/api/chat", json=payload,
+                               stream=True, timeout=(10, 300)) as resp:
+                if resp.status_code != 200:
+                    raise ApiError(f"本地模型返回 HTTP {resp.status_code}")
+                usage = {}
+                for raw in resp.iter_lines(decode_unicode=True):
+                    if cancel is not None and cancel.is_set():
+                        break
+                    if not raw:
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    piece = (obj.get("message") or {}).get("content") or ""
+                    if piece:
+                        on_delta(piece)
+                    if obj.get("done"):
+                        usage = {"total_tokens": obj.get("eval_count", 0)}
+                        break
+                return "", usage
+        except requests.RequestException as exc:
+            raise ApiError(f"本地模型连接失败：{exc}（确认 ollama serve 已启动）")
+
+    def list_models(self) -> list:
+        try:
+            resp = requests.get(f"{self.base}/api/tags", timeout=1.5)
+            if resp.status_code == 200:
+                return [m.get("name") for m in resp.json().get("models", [])
+                        if m.get("name")]
+        except Exception:
+            pass
+        return []
+
+
+def ollama_available(base: str) -> bool:
+    try:
+        return requests.get(f"{(base or 'http://127.0.0.1:11434').rstrip('/')}/api/tags",
+                            timeout=0.6).status_code == 200
+    except Exception:
+        return False
 
 
 class DeepSeekClient:
@@ -4582,6 +4663,16 @@ class SettingsWindow(tk.Toplevel):
                    radius=S(14), min_width=S(90)).pack(side="right")
 
         row = self._row(body)
+        self._label(row, "本地模型")
+        self.ollama_btn = PillButton(row, "检测中…", self._use_local_model,
+                                     bg=C["panel2"], hover=C["hover"],
+                                     fg=C["dimmer"], font=(FONT_UI, F(11)),
+                                     padx=S(12), height=S(28), radius=S(14),
+                                     min_width=S(150))
+        self.ollama_btn.pack(side="right")
+        self._probe_ollama()
+
+        row = self._row(body)
         self._label(row, "模板")
         PillButton(row, "导入", self._import_templates, bg=C["panel2"],
                    hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
@@ -4746,6 +4837,43 @@ class SettingsWindow(tk.Toplevel):
 
     TEMPLATE_KEYS = ("ask_presets", "personas", "initial_prompt",
                      "default_question")
+
+    def _set_ollama_state(self, ok: bool) -> None:
+        try:
+            self.ollama_btn.itemconfigure(
+                self.ollama_btn._text, text=("可用 · 切换" if ok else "未检测到"))
+            self.ollama_btn.itemconfigure(
+                self.ollama_btn._text,
+                fill=C["accent"] if ok else C["dimmer"])
+        except tk.TclError:
+            pass
+
+    def _probe_ollama(self) -> None:
+        """后台探测 ollama（结果经队列回主线程），避免打开设置时卡 0.6 秒。"""
+        base = str(self.cfg.get("ollama_base") or "http://127.0.0.1:11434")
+        q: queue.Queue = queue.Queue()
+
+        def work():
+            q.put(ollama_available(base))
+
+        threading.Thread(target=work, daemon=True).start()
+
+        def poll(n=0):
+            try:
+                ok = q.get_nowait()
+            except queue.Empty:
+                if n < 30 and self.winfo_exists():
+                    self.after(100, lambda: poll(n + 1))
+                return
+            self._set_ollama_state(ok)
+
+        self.after(100, poll)
+
+    def _use_local_model(self) -> None:
+        if self.app._use_ollama():
+            self._refresh()
+        else:
+            self.app.toast("没检测到 ollama；先运行 `ollama serve` 并 pull 一个视觉模型")
 
     def _export_templates(self) -> None:
         """把预设问题、人格、默认提问导出成一个可分享的 JSON。"""
@@ -8738,7 +8866,22 @@ class App:
         self.toast("API Key 已保存")
         return True
 
+    def _use_ollama(self, quiet: bool = False) -> bool:
+        """切到本地 ollama；不可用返回 False。"""
+        base = str(self.cfg.get("ollama_base") or "http://127.0.0.1:11434")
+        if not ollama_available(base):
+            return False
+        model = str(self.cfg.get("ollama_model") or "qwen2.5vl:7b")
+        self.client = OllamaClient(base, model)
+        self.key = "local"
+        if not quiet:
+            self.toast(f"已切换到本地模型 {model}")
+        log(f"使用本地模型：{model} @ {base}")
+        return True
+
     def _need_key(self) -> None:
+        if self.cfg.get("ollama_fallback", True) and self._use_ollama():
+            return
         if self._ask_api_key():
             return
         box = tk.Toplevel(self.root)
@@ -8783,6 +8926,10 @@ class App:
         self._closing = True
         if self._hotkeys:
             self._hotkeys.stop()
+        try:
+            stop_speaking()
+        except Exception:
+            pass
         for w in (self.win, self.overlay, self._pool):
             try:
                 if w is not None:
