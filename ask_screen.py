@@ -171,6 +171,7 @@ DEFAULTS = {
     "theme": "light",
     "clipboard_watch": True,
     "longshot_max": 8,
+    "askbar_idle_sec": 25,
     "history_enabled": True,
     "persona": "正经",
     "personas": {
@@ -314,6 +315,21 @@ def alive(widget) -> bool:
         return bool(widget.winfo_exists())
     except tk.TclError:
         return False
+
+
+def setup_named_fonts() -> None:
+    """把 Tk 的命名字体统一成界面字体（输入法预编辑文字用的是 TkDefaultFont）。"""
+    try:
+        for name, size in (("TkDefaultFont", 14), ("TkTextFont", 14),
+                           ("TkMenuFont", 13), ("TkHeadingFont", 13),
+                           ("TkCaptionFont", 13), ("TkSmallCaptionFont", 12),
+                           ("TkIconFont", 13), ("TkTooltipFont", 12)):
+            try:
+                tkfont.nametofont(name).configure(family=FONT_UI, size=F(size))
+            except tk.TclError:
+                continue
+    except Exception:
+        pass
 
 
 def enable_dpi_awareness() -> None:
@@ -3693,7 +3709,7 @@ class SettingsWindow(tk.Toplevel):
         ("ask_before_analyze", "框选后先问一句再分析"),
         ("typing_sound", "流式输出打字音效"),
         ("dark_theme", "深色模式（新窗口生效）"),
-        ("clipboard_watch", "复制图片后自动弹提问条"),
+        ("clipboard_watch", "剪贴板接管（复制图片就弹提问条）"),
         ("history_enabled", "记录对话历史"),
     )
 
@@ -3823,9 +3839,12 @@ class SettingsWindow(tk.Toplevel):
         if key == "dark_theme":
             self.cfg["theme"] = "dark" if val else "light"
             set_theme(val)
-            save_config(self.cfg)
         else:
             self.cfg[key] = val
+        try:
+            save_config(self.cfg)          # 立即落盘，开关随时生效
+        except Exception:
+            log("保存设置失败：\n" + traceback.format_exc())
         self._refresh()
 
     def _save(self) -> None:
@@ -4190,6 +4209,11 @@ class AskBar(tk.Toplevel):
         self._ocr_formulas = []
         self._target = target if target in self.LANGS else "自动"
         self._menu = None
+        try:
+            self._idle_sec = float(self.cfg.get("askbar_idle_sec", 25) or 0)
+        except Exception:
+            self._idle_sec = 25.0
+        self._last_touch = time.time()
 
         self.withdraw()
         self.overrideredirect(True)
@@ -4311,6 +4335,10 @@ class AskBar(tk.Toplevel):
 
         self._apply_persona_style()
         self._fit(focus=True)
+        self.bind("<Key>", lambda e: self._touch(), add="+")
+        self.entry.bind("<Key>", lambda e: self._touch(), add="+")
+        self.bind("<Button-1>", lambda e: self._touch(), add="+")
+        self.after(1200, self._idle_tick)
 
     # ---------------- 尺寸与定位 ----------------
     def _thumb_click(self, _e=None) -> None:
@@ -4869,6 +4897,37 @@ class AskBar(tk.Toplevel):
             self.field.set_hint("已应用标注，回车发送", show=True)
         except Exception:
             log(traceback.format_exc())
+
+    def _touch(self) -> None:
+        self._last_touch = time.time()
+
+    def _pointer_inside(self) -> bool:
+        try:
+            px, py = self.winfo_pointerxy()
+            w = self.winfo_containing(px, py)
+            return bool(w) and w.winfo_toplevel() is self
+        except tk.TclError:
+            return False
+
+    def _idle_tick(self) -> None:
+        """闲置一段时间自动消失；鼠标停在上面或正在翻译/识别时不计时。"""
+        if not alive(self):
+            return
+        try:
+            if self._idle_sec > 0 and not self._closed:
+                busy = (self._busy or getattr(self, "_scrolling", False)
+                        or self._trans is not None or bool(self._ocr_text))
+                if busy or self._pointer_inside():
+                    self._last_touch = time.time()
+                elif time.time() - self._last_touch > self._idle_sec:
+                    self._cancel()
+                    return
+        except Exception:
+            pass
+        try:
+            self.after(1000, self._idle_tick)
+        except tk.TclError:
+            pass
 
     def _longshot_menu(self) -> None:
         """点长截图按钮：先选截多少屏。"""
@@ -6390,10 +6449,14 @@ class RoundedField(tk.Canvas):
         self.radius = radius
         self.fill = fill
         self.outline = outline
-        self.entry = tk.Entry(self, bg=fill, fg=C["text"], bd=0, highlightthickness=0,
-                              insertbackground=C["text"], font=(FONT_UI, F(13)))
+        self.entry = tk.Entry(
+            self, bg=fill, fg=C["text"], bd=0, highlightthickness=0,
+            insertbackground=C["text"], insertwidth=max(1, S(1)),
+            font=(FONT_UI, F(15)),
+            selectbackground=C["accent_soft"], selectforeground=C["text"],
+            readonlybackground=fill, justify="left")
         self.hint = tk.Label(self, text="", bg=fill, fg=C["dimmer"],
-                             font=(FONT_UI, F(13)), anchor="w")
+                             font=(FONT_UI, F(15)), anchor="w", cursor="xterm")
         self._hint_show = False
         self._clicked = False
         self._item = None
@@ -6401,6 +6464,7 @@ class RoundedField(tk.Canvas):
         self.bind("<Button-1>", self._on_click)
         self.bind("<Configure>", self._redraw)
         self.entry.bind("<Button-1>", self._on_click, add="+")
+        self.hint.bind("<Button-1>", self._on_click, add="+")
         self.entry.bind("<KeyRelease>", self._sync_hint, add="+")
         self.entry.bind("<FocusOut>", self._on_focus_out, add="+")
         self.entry.bind("<<Paste>>", lambda e: self.after(10, self._sync_hint), add="+")
@@ -6434,13 +6498,16 @@ class RoundedField(tk.Canvas):
             hwnd = USER32.GetParent(top.winfo_id()) or top.winfo_id()
             if USER32.GetForegroundWindow() != hwnd:
                 force_foreground(top)
+            had_focus = self.focus_get() is self.entry
             self.entry.focus_force()
-            self.entry.icursor("end")
+            if not had_focus:
+                self.entry.icursor("end")
+            self.entry.xview_moveto(1.0)
         except tk.TclError:
             pass
         self._clicked = True
         self._hide_hint()
-        return None
+        return "break"
 
     def _on_focus_out(self, _e=None) -> None:
         self._clicked = False
@@ -6475,6 +6542,7 @@ class App:
         self.key = key
         self.root = tk.Tk()
         self.root.withdraw()
+        setup_named_fonts()
         self.root.title(APP_NAME)
         self.q: queue.Queue = queue.Queue()
         self.win: ResultWindow | None = None
