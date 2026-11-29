@@ -75,6 +75,12 @@ KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
 GDI32 = ctypes.WinDLL("gdi32", use_last_error=True)
 DWM = ctypes.WinDLL("dwmapi")
 SHELL32 = ctypes.WinDLL("shell32", use_last_error=True)
+# GDI 区域组合常量（RGN_DIFF 用于"挖孔"）
+RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF, RGN_COPY = 1, 2, 3, 4, 5
+# ChildWindowFromPointEx 的跳过选项
+CWP_SKIPINVISIBLE = 0x0001
+CWP_SKIPTRANSPARENT = 0x0004
+
 GDI32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
 GDI32.CreateRoundRectRgn.restype = wintypes.HANDLE
 
