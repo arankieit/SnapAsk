@@ -273,11 +273,15 @@ DARK = False
 
 
 def set_theme(dark: bool) -> None:
-    """切换配色；已创建窗口不变，新窗口生效。"""
+    """切换配色；已创建的窗口由 App.apply_theme_live() 负责重建。"""
     global DARK
     DARK = bool(dark)
     C.clear()
     C.update(THEME_DARK if DARK else THEME_LIGHT)
+    try:
+        _ICON_CACHE.clear()
+    except Exception:
+        pass
     try:
         _PHOTO_CACHE.clear()
     except Exception:
@@ -4578,6 +4582,16 @@ class SettingsWindow(tk.Toplevel):
                    radius=S(14), min_width=S(90)).pack(side="right")
 
         row = self._row(body)
+        self._label(row, "模板")
+        PillButton(row, "导入", self._import_templates, bg=C["panel2"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(10), height=S(28), radius=S(14)).pack(side="right")
+        PillButton(row, "导出", self._export_templates, bg=C["panel2"],
+                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
+                   padx=S(10), height=S(28), radius=S(14)).pack(side="right",
+                                                               padx=(0, S(6)))
+
+        row = self._row(body)
         self._label(row, "预设问题")
         PillButton(row, f"{len(self.cfg.get('ask_presets') or [])} 个  ›",
                    lambda: PresetWindow(self, self.app), bg=C["panel2"],
@@ -4730,6 +4744,66 @@ class SettingsWindow(tk.Toplevel):
             log(traceback.format_exc())
             return self._scroll_inner.winfo_reqheight()
 
+    TEMPLATE_KEYS = ("ask_presets", "personas", "initial_prompt",
+                     "default_question")
+
+    def _export_templates(self) -> None:
+        """把预设问题、人格、默认提问导出成一个可分享的 JSON。"""
+        try:
+            from tkinter import filedialog
+            data = {k: self.cfg.get(k) for k in self.TEMPLATE_KEYS
+                    if self.cfg.get(k) is not None}
+            path = filedialog.asksaveasfilename(
+                title="导出模板", defaultextension=".json",
+                initialfile="snapask-templates.json",
+                filetypes=[("JSON", "*.json")])
+            if not path:
+                return
+            Path(path).write_text(
+                json.dumps({"version": APP_VERSION, "templates": data},
+                           ensure_ascii=False, indent=2), encoding="utf-8")
+            self.app.toast("模板已导出")
+        except Exception as exc:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.app.toast(f"导出失败：{exc}")
+
+    def _import_templates(self) -> None:
+        try:
+            from tkinter import filedialog
+            path = filedialog.askopenfilename(
+                title="导入模板", filetypes=[("JSON", "*.json")])
+            if not path:
+                return
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            data = raw.get("templates", raw)
+            used = []
+            if isinstance(data.get("ask_presets"), list):
+                presets = [str(x).strip() for x in data["ask_presets"]
+                           if str(x).strip()][:10]
+                if presets:
+                    self.cfg["ask_presets"] = presets
+                    used.append("预设问题")
+            if isinstance(data.get("personas"), dict):
+                personas = {str(k): str(v) for k, v in data["personas"].items()
+                            if str(k).strip() and str(v).strip()}
+                if personas:
+                    self.cfg["personas"] = personas
+                    used.append("人格")
+            for key, label in (("initial_prompt", "默认提问"),
+                               ("default_question", "追问默认值")):
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    self.cfg[key] = val.strip()
+                    used.append(label)
+            if not used:
+                self.app.toast("这个文件里没有可用模板")
+                return
+            save_config(self.cfg)
+            self.app.toast("已导入：" + "、".join(used))
+        except Exception as exc:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.app.toast(f"导入失败：{exc}")
+
     def _export_diagnostic(self) -> None:
         """把日志、脱敏配置、系统信息打成一个 zip，方便排查问题。"""
         try:
@@ -4823,7 +4897,10 @@ class SettingsWindow(tk.Toplevel):
         val = bool(self.toggle_btns[key]._on)
         if key == "dark_theme":
             self.cfg["theme"] = "dark" if val else "light"
-            set_theme(val)
+            if hasattr(self.app, "apply_theme_live"):
+                self.app.apply_theme_live(val)
+            else:
+                set_theme(val)
         else:
             self.cfg[key] = val
         try:
@@ -6409,6 +6486,9 @@ def set_startup(on: bool) -> bool:
 
 HISTORY_PATH = DATA_DIR / "history.jsonl"
 
+
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tif",
+               ".tiff")
 
 _CLIP_IGNORE_OWNERS = ("snippingtool", "screensketch", "snipsketch",
                        "screenclip", "截图工具")
@@ -8133,6 +8213,56 @@ class App:
             self._tray = None
         self.root.after(5000, self._hk_watch)
 
+    def apply_theme_live(self, dark: bool) -> None:
+        """切换主题：临时窗口直接关掉，结果窗口带着内容重建。"""
+        try:
+            set_theme(dark)
+        except Exception:
+            log("切换主题失败：\n" + traceback.format_exc())
+            return
+
+        for cls_name in ("SettingsWindow", "AchievementsWindow", "HistoryWindow",
+                         "PresetWindow", "HotkeyWindow", "LongShotPreview",
+                         "PinWindow"):
+            cls = globals().get(cls_name)
+            if cls is None:
+                continue
+            try:
+                for w in list(self.root.winfo_children()):
+                    if isinstance(w, cls):
+                        w.destroy()
+            except Exception:
+                continue
+
+        win = getattr(self, "win", None)
+        if win is None or not alive(win):
+            return
+        try:
+            state = {
+                "image": getattr(win, "image", None),
+                "bbox": getattr(win, "bbox", None),
+                "doc": getattr(win, "doc", ""),
+                "geo": (win.winfo_x(), win.winfo_y(),
+                        win.winfo_width(), win.winfo_height()),
+            }
+            win.close()
+            if state["image"] is None:
+                return
+            new = ResultWindow(self.root, self, state["image"], self.cfg,
+                               self.client, bbox=state["bbox"])
+            self.win = new
+            gx, gy, gw, gh = state["geo"]
+            if gw > 200 and gh > 200:
+                new.geometry(f"{gw}x{gh}+{gx}+{gy}")
+            if state["doc"]:
+                new.doc = state["doc"]
+                new.busy = False
+                new.view.render(new.doc)
+            new._stop_visual()
+            self.toast("已切换到" + ("深色" if dark else "浅色") + "主题")
+        except Exception:
+            log("重建结果窗口失败：\n" + traceback.format_exc())
+
     def rebind_hotkeys(self) -> None:
         """改了快捷键之后重新注册（会先停掉旧线程）。"""
         try:
@@ -8386,6 +8516,17 @@ class App:
                     data = ImageGrab.grabclipboard()
                     if isinstance(data, Image.Image):
                         img = data
+                    elif isinstance(data, (list, tuple)) and data:
+                        # 资源管理器里 Ctrl+C 复制的图片文件
+                        for name in data:
+                            try:
+                                path = str(name)
+                                if path.lower().endswith(_IMAGE_EXTS):
+                                    img = Image.open(path)
+                                    img.load()
+                                    break
+                            except Exception:
+                                continue
                 except Exception:
                     img = None
                 if img is not None and img.width >= 8 and img.height >= 8:
