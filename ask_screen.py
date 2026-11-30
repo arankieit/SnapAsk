@@ -4065,8 +4065,24 @@ class SettingsWindow(tk.Toplevel):
         self.toggle_btns: dict = {}
 
         # ---------- 账户 ----------
-        self._section(body, "账户")
-        row = self._row(body)
+        # ---------- 分页 ----------
+        tabs = tk.Frame(body, bg=C["window"])
+        tabs.pack(fill="x", pady=(0, S(8)))
+        self.pages: dict = {}
+        self.tab_btns: dict = {}
+        for key, label in (("acct", "账户"), ("look", "外观"),
+                           ("behave", "行为"), ("other", "其他")):
+            btn = PillButton(tabs, label, lambda k=key: self._show_page(k),
+                             bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+                             font=(FONT_UI, F(11)), padx=S(14), height=S(28),
+                             radius=S(14))
+            btn.pack(side="left", padx=(0, S(6)))
+            self.tab_btns[key] = btn
+        self.pages_host = tk.Frame(body, bg=C["window"])
+        self.pages_host.pack(fill="both", expand=True)
+        for key in ("acct", "look", "behave", "other"):
+            self.pages[key] = tk.Frame(self.pages_host, bg=C["window"])
+        row = self._row(self.pages['acct'])
         self._label(row, "API Key")
         self.key_btn = PillButton(row, "", self._edit_key, bg=C["panel2"],
                                   hover=C["hover"], fg=C["dim"],
@@ -4075,7 +4091,7 @@ class SettingsWindow(tk.Toplevel):
         self.key_btn.pack(side="right")
         self._refresh_key()
 
-        row = self._row(body)
+        row = self._row(self.pages['acct'])
         self._label(row, "模型")
         self.model_btn = PillButton(row, "", self._pick_model, bg=C["panel2"],
                                     hover=C["hover"], fg=C["dim"],
@@ -4084,8 +4100,7 @@ class SettingsWindow(tk.Toplevel):
         self.model_btn.pack(side="right")
 
         # ---------- 外观 ----------
-        self._section(body, "外观")
-        row = self._row(body)
+        row = self._row(self.pages['look'])
         self._label(row, "字号")
         wrap = tk.Frame(row, bg=C["window"])
         wrap.pack(side="right")
@@ -4103,15 +4118,14 @@ class SettingsWindow(tk.Toplevel):
                    padx=S(8), height=S(28), radius=S(14)).pack(side="left",
                                                                padx=(S(8), 0))
 
-        row = self._row(body)
+        row = self._row(self.pages['look'])
         self._label(row, "深色模式（新窗口生效）")
         self._dark_switch(row, "dark_theme")
 
-        self._section(body, "行为")
         for key, label in self.TOGGLES:
             if key == "dark_theme":
                 continue
-            row = self._row(body)
+            row = self._row(self.pages['behave'])
             self._label(row, label)
             sw = ToggleSwitch(row, bool(self.cfg.get(key, True)),
                               lambda k=key: self._toggle(k))
@@ -4119,9 +4133,8 @@ class SettingsWindow(tk.Toplevel):
             self.toggle_btns[key] = sw
 
         # ---------- 其他 ----------
-        self._section(body, "其他")
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "开机自动启动")
         self.startup_btn = ToggleSwitch(row, startup_enabled(),
                                         self._toggle_startup)
@@ -4130,7 +4143,7 @@ class SettingsWindow(tk.Toplevel):
 
         unlocked = len((getattr(app, "stats", None).data.get("unlocked") or [])
                        if getattr(app, "stats", None) else [])
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "成就")
         PillButton(row, f"{unlocked} / {len(ACHIEVEMENTS)}  ›",
                    lambda: AchievementsWindow(self, self.app),
@@ -4138,14 +4151,14 @@ class SettingsWindow(tk.Toplevel):
                    font=(FONT_UI, F(11)), padx=S(12), height=S(28),
                    radius=S(14), min_width=S(90)).pack(side="right")
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "快捷键")
         PillButton(row, "修改  ›", lambda: HotkeyWindow(self, self.app),
                    bg=C["panel2"], hover=C["hover"], fg=C["dim"],
                    font=(FONT_UI, F(11)), padx=S(12), height=S(28),
                    radius=S(14), min_width=S(90)).pack(side="right")
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "本地模型")
         self.ollama_btn = PillButton(row, "检测中…", self._use_local_model,
                                      bg=C["panel2"], hover=C["hover"],
@@ -4155,7 +4168,7 @@ class SettingsWindow(tk.Toplevel):
         self.ollama_btn.pack(side="right")
         self._probe_ollama()
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "模板")
         PillButton(row, "导入", self._import_templates, bg=C["panel2"],
                    hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
@@ -4165,7 +4178,7 @@ class SettingsWindow(tk.Toplevel):
                    padx=S(10), height=S(28), radius=S(14)).pack(side="right",
                                                                padx=(0, S(6)))
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "预设问题")
         PillButton(row, f"{len(self.cfg.get('ask_presets') or [])} 个  ›",
                    lambda: PresetWindow(self, self.app), bg=C["panel2"],
@@ -4173,13 +4186,13 @@ class SettingsWindow(tk.Toplevel):
                    padx=S(12), height=S(28), radius=S(14),
                    min_width=S(90)).pack(side="right")
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "诊断")
         PillButton(row, "导出诊断包", self._export_diagnostic, bg=C["panel2"],
                    hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
                    padx=S(12), height=S(28), radius=S(14)).pack(side="right")
 
-        row = self._row(body)
+        row = self._row(self.pages['other'])
         self._label(row, "配置文件")
         PillButton(row, "打开文件夹", lambda: os.startfile(str(DATA_DIR)),
                    bg=C["panel2"], hover=C["hover"], fg=C["dim"],
@@ -4215,6 +4228,67 @@ class SettingsWindow(tk.Toplevel):
         self.bind("<ISO_Left_Tab>", lambda e: self._focus_next(-1))
         self.after(30, lambda: apply_popup_chrome(self))
         self.after(60, lambda: set_rounded_region(self, S(12)))
+
+
+        self._show_page("acct")
+
+        self.update_idletasks()
+        w = max(S(360), self._scroll_inner.winfo_reqwidth())
+        h = self._enable_scroll()
+        sw_, sh_ = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw_ - w) // 2}+{max(0, (sh_ - h) // 2)}")
+        self.deiconify()
+        self.lift()
+        remember_position(self, self.app, "settings")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Return>", lambda e: self._save())
+        self.bind("<Tab>", lambda e: self._focus_next(1))
+        self.bind("<Shift-Tab>", lambda e: self._focus_next(-1))
+        self.bind("<ISO_Left_Tab>", lambda e: self._focus_next(-1))
+        self.after(30, lambda: apply_popup_chrome(self))
+        self.after(60, lambda: set_rounded_region(self, S(12)))
+
+    def _show_page(self, key: str) -> None:
+        """切换分页：只显示选中的一页，窗口高度跟随内容。"""
+        for k, frame in self.pages.items():
+            try:
+                if k == key:
+                    frame.pack(fill="both", expand=True)
+                else:
+                    frame.pack_forget()
+            except tk.TclError:
+                pass
+        for k, btn in self.tab_btns.items():
+            try:
+                btn.itemconfigure(btn._text,
+                                  fill=C["accent"] if k == key else C["dim"])
+            except tk.TclError:
+                pass
+        self._current_page = key
+        try:
+            self.pages_host.update_idletasks()
+            self._scroll_inner.update_idletasks()
+            self.update_idletasks()
+            avail = int(self.winfo_screenheight() * 0.86)
+            need = self._scroll_inner.winfo_reqheight()
+            h = min(need, avail)
+            self._scroll_canvas.configure(
+                height=h,
+                scrollregion=(0, 0, max(1, self._scroll_inner.winfo_reqwidth()), need))
+            self.geometry(f"{self.winfo_width()}x{h}+{self.winfo_x()}+{self.winfo_y()}")
+            self.update_idletasks()
+            # 变高之后必须重设圆角区域和投影，否则窗口会被旧区域裁掉下半部分
+            set_rounded_region(self, S(12))
+            try:
+                shadow = getattr(self, "_shadow", None)
+                if shadow is not None:
+                    hwnd = USER32.GetParent(self.winfo_id()) or self.winfo_id()
+                    shadow.sync(hwnd, self.winfo_rootx(), self.winfo_rooty(),
+                                self.winfo_width(), self.winfo_height())
+            except Exception:
+                pass
+        except tk.TclError:
+            pass
 
     # ---------- 布局辅助 ----------
     def _section(self, parent, title: str) -> None:
@@ -6327,6 +6401,11 @@ class ResultWindow(tk.Toplevel):
         self.btn_speak.pack(side="right", padx=(0, S(4)))
         ToolTip(self.btn_speak, "朗读回答（Ctrl+R）")
 
+        self._retry_btn = PillButton(bar, "重试", self._retry, bg=C["accent_soft"],
+                                     hover="#dfe6ff", fg=C["accent"],
+                                     font=(FONT_UI, F(11)), padx=S(12),
+                                     height=S(26), radius=S(13))
+
         self.btn_history = PillButton(bar, "", self._open_history,
                                        bg=C["window"], hover=C["hover"],
                                        fg=C["dim"], padx=0, height=S(32),
@@ -7239,6 +7318,7 @@ class ResultWindow(tk.Toplevel):
     def _start_turn(self, question: str, images, first: bool = False) -> None:
         if self.busy:
             return
+        self._last_turn = (question, list(images or []), first)
         self.busy = True
         self._stopped = False
         self._started = time.time()
@@ -7253,6 +7333,10 @@ class ResultWindow(tk.Toplevel):
             pass
         self._animate()
 
+        try:
+            self._trim_old_images()
+        except Exception:
+            pass
         content = [{"type": "text", "text": question}]
         for im in images:
             content.append({"type": "image_url",
@@ -7281,6 +7365,30 @@ class ResultWindow(tk.Toplevel):
         except tk.TclError:
             return
         self._tick = self.after(150, self._animate)
+
+    def _trim_old_images(self, keep_user_msgs: int = 2) -> None:
+        """只保留最近几条用户消息里的图片，更早的换成占位文字。
+
+        每张图在 messages 里是 1~3MB 的 base64，长对话会一直累积，
+        而且每轮追问都要重新上传，砍掉旧图能同时省内存和上行流量。
+        """
+        user_seen = 0
+        for msg in reversed(self.messages):
+            if msg.get("role") != "user":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            has_img = any(p.get("type") == "image_url" for p in content)
+            if not has_img:
+                continue
+            user_seen += 1
+            if user_seen <= keep_user_msgs:
+                continue
+            kept = [p for p in content if p.get("type") != "image_url"]
+            kept.append({"type": "text",
+                         "text": "（早前附带的截图已省略，需要重看请重新截图）"})
+            msg["content"] = kept
 
     def _worker(self) -> None:
         try:
@@ -7405,6 +7513,25 @@ class ResultWindow(tk.Toplevel):
         self.status_lbl.configure(text="已停止", fg=C["dimmer"])
         self.status_dot.itemconfigure(self._dot_item, fill=C["err"])
 
+    def _retry(self) -> None:
+        """重发上一次请求（网络抖动/超时最有用）。"""
+        if self.busy:
+            return
+        last = getattr(self, "_last_turn", None)
+        if last is None:
+            self.app.toast("没有可重试的请求")
+            return
+        question, images, first = last
+        # 把上一轮的半成品回答从消息里摘掉，避免堆叠
+        if self.messages and self.messages[-1].get("role") == "user":
+            pass
+        elif self.messages and self.messages[-1].get("role") == "assistant":
+            self.messages.pop()
+        self.doc = ""
+        self.view.render("")
+        self._retry_btn.place_forget()
+        self._start_turn(question, images, first)
+
     def fail(self, msg: str) -> None:
         self.view._streaming = False
         self.busy = False
@@ -7419,6 +7546,14 @@ class ResultWindow(tk.Toplevel):
         else:
             self.doc += f"\n\n> ⚠️ {msg}\n"
         self.view.render(self.doc)
+        retryable = any(k in msg for k in (
+            "超时", "连接", "网络", "服务端", "繁忙", "网关", "太频繁", "HTTP 5"))
+        if retryable:
+            try:
+                self._retry_btn.place(relx=1.0, x=-S(96), y=S(52), anchor="ne")
+                self._retry_btn.lift()
+            except Exception:
+                pass
 
     # ---------------- 动作 ----------------
     def _on_send_click(self) -> None:
@@ -8062,29 +8197,39 @@ class App:
         self._clip_seen = self._clip_signature(img)
 
     def _clip_tick(self) -> None:
-        """轮询剪贴板：别的工具复制了图片就自动弹提问条。"""
+        """轮询剪贴板：别的工具复制了图片就自动弹提问条。
+
+        用 GetClipboardSequenceNumber 判断剪贴板有没有变化，
+        没变化就直接跳过（不做图像抓取），开销接近 0。
+        """
         try:
             if (self.cfg.get("clipboard_watch", True)
                     and self.askbar is None and self.overlay is None
                     and not self._capturing and not self._closing):
-                img = None
                 try:
-                    data = ImageGrab.grabclipboard()
-                    if isinstance(data, Image.Image):
-                        img = data
-                    elif isinstance(data, (list, tuple)) and data:
-                        # 资源管理器里 Ctrl+C 复制的图片文件
-                        for name in data:
-                            try:
-                                path = str(name)
-                                if path.lower().endswith(_IMAGE_EXTS):
-                                    img = Image.open(path)
-                                    img.load()
-                                    break
-                            except Exception:
-                                continue
+                    seq = int(USER32.GetClipboardSequenceNumber())
                 except Exception:
-                    img = None
+                    seq = 0
+                data = None
+                if not seq or seq != getattr(self, "_clip_seq", 0):
+                    self._clip_seq = seq
+                    try:
+                        data = ImageGrab.grabclipboard()
+                    except Exception:
+                        data = None
+                img = None
+                if isinstance(data, Image.Image):
+                    img = data
+                elif isinstance(data, (list, tuple)) and data:
+                    for name in data:
+                        try:
+                            path = str(name)
+                            if path.lower().endswith(_IMAGE_EXTS):
+                                img = Image.open(path)
+                                img.load()
+                                break
+                        except Exception:
+                            continue
                 if img is not None and img.width >= 8 and img.height >= 8:
                     sig = self._clip_signature(img)
                     fresh = bool(sig) and sig != getattr(self, "_clip_seen", "")
@@ -8403,9 +8548,13 @@ def main() -> int:
         return 0
 
     if not acquire_instance():
+        # 已有实例在跑：直接让它开始一次框选，比弹"已经在运行"更有用
         try:
-            ctypes.windll.user32.MessageBoxW(None, f"{APP_NAME} 已经在运行。\n\n按 Ctrl+Alt+D 框选提问。",
-                                             APP_NAME, 0x40)
+            signal_event(CAPTURE_EVENT)
+        except Exception:
+            pass
+        try:
+            print(f"{APP_NAME} 已在运行，已唤起截图。")
         except Exception:
             pass
         return 0
