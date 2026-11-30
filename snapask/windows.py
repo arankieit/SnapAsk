@@ -59,6 +59,7 @@ class HistoryWindow(tk.Toplevel):
                                   bg=C["window"], fg=C["dimmer"],
                                   font=(FONT_UI, F(11)))
         self.count_lbl.pack(side="left")
+        make_draggable(self, head)
         close = tk.Label(head, text="✕", bg=C["window"], fg=C["dimmer"],
                          font=(FONT_UI, F(12)), cursor="hand2")
         close.pack(side="right")
@@ -261,6 +262,8 @@ class AchievementsWindow(tk.Toplevel):
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.destroy())
 
+        make_draggable(self, head)
+
         tk.Frame(body, bg=C["hairline"], height=1).pack(fill="x", pady=(0, S(6)))
 
         for key, title, desc, _cond in ACHIEVEMENTS:
@@ -334,6 +337,8 @@ class HotkeyWindow(tk.Toplevel):
                          font=(FONT_UI, F(12)), cursor="hand2")
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.destroy())
+
+        make_draggable(self, head)
 
         tk.Label(body, text="点一行，然后按下新组合（至少一个 Ctrl/Alt/Shift）。",
                  bg=C["window"], fg=C["dimmer"],
@@ -457,6 +462,8 @@ class PresetWindow(tk.Toplevel):
                          font=(FONT_UI, F(12)), cursor="hand2")
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.destroy())
+
+        make_draggable(self, head)
 
         tk.Label(body, text="这些文字会显示成提问条上的快捷按钮，点击即用。",
                  bg=C["window"], fg=C["dimmer"],

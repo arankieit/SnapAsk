@@ -2518,6 +2518,59 @@ class SendButton(tk.Canvas):
             pass
 
 
+def make_draggable(win, *widgets) -> None:
+    """让无边框窗口能按住标题行拖动（移动合并到每帧一次，避免卡顿）。"""
+    state = {"off": None, "target": None, "job": None}
+
+    def press(e):
+        try:
+            state["off"] = (e.x_root - win.winfo_x(), e.y_root - win.winfo_y())
+            state["target"] = None
+            win.lift()
+        except tk.TclError:
+            state["off"] = None
+
+    def motion(e):
+        off = state.get("off")
+        if not off:
+            return
+        state["target"] = (int(e.x_root - off[0]), int(e.y_root - off[1]))
+        if state.get("job") is None:
+            state["job"] = win.after(0, apply)
+
+    def apply():
+        state["job"] = None
+        t = state.get("target")
+        if not t:
+            return
+        try:
+            win.geometry(f"+{t[0]}+{t[1]}")
+        except tk.TclError:
+            pass
+
+    def release(_e=None):
+        state["off"] = None
+        if state.get("job") is None:
+            apply()
+
+    targets = []
+    for w in widgets:
+        if w is None:
+            continue
+        targets.append(w)
+        try:
+            for child in w.winfo_children():
+                if isinstance(child, tk.Label) and \
+                        str(child.cget("cursor")) != "hand2":
+                    targets.append(child)
+        except tk.TclError:
+            pass
+    for w in targets:
+        w.bind("<ButtonPress-1>", press, add="+")
+        w.bind("<B1-Motion>", motion, add="+")
+        w.bind("<ButtonRelease-1>", release, add="+")
+
+
 def force_foreground(win) -> None:
     """把无边框/后台窗口真正切到前台，规避 SetForegroundWindow 的限制。"""
     try:
@@ -3758,6 +3811,7 @@ class LongShotPreview(tk.Toplevel):
                          font=(FONT_UI, F(12)), cursor="hand2")
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.destroy())
+        make_draggable(self, head)
 
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         max_w, max_h = int(sw * 0.62), int(sh * 0.60)
@@ -3912,6 +3966,7 @@ class SettingsWindow(tk.Toplevel):
 
         tk.Label(body, text="改动即时生效", bg=C["window"], fg=C["dimmer"],
                  font=(FONT_UI, F(11))).pack(anchor="w", pady=(0, S(10)))
+        make_draggable(self, head)
 
         self.toggle_btns: dict = {}
 
