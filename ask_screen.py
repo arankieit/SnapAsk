@@ -2518,14 +2518,35 @@ class SendButton(tk.Canvas):
             pass
 
 
-def make_draggable(win, *widgets) -> None:
-    """让无边框窗口能按住标题行拖动（移动合并到每帧一次，避免卡顿）。"""
-    state = {"off": None, "target": None, "job": None}
+def make_draggable(win, *_ignored) -> None:
+    """无边框窗口拖动：按住窗内任意非交互区域即可拖走。
+
+    交互控件（按钮画布、输入框、开关、文本）不参与拖动，保证点击照常生效。
+    移动合并成每帧一次，避免拖动时卡顿。
+    """
+    interactive = (tk.Canvas, tk.Entry, tk.Text, ttk.Scrollbar, tk.Spinbox,
+                   tk.Listbox)
+    state = {"off": None, "target": None, "job": None, "moved": False}
+
+    def is_interactive(widget) -> bool:
+        # 只看控件本身和它的直接父级：
+        # - 按钮/开关是 Canvas，直接命中
+        # - RoundedField 里的 Entry 父级是 Canvas，也算交互
+        # 不能一路往上找，否则设置面板的内容都在滚动 Canvas 里，
+        # 任何标签都会被子孙关系误判成交互控件。
+        if isinstance(widget, interactive):
+            return True
+        parent = getattr(widget, "master", None)
+        return isinstance(parent, interactive)
 
     def press(e):
+        if is_interactive(e.widget):
+            state["off"] = None
+            return
         try:
             state["off"] = (e.x_root - win.winfo_x(), e.y_root - win.winfo_y())
             state["target"] = None
+            state["moved"] = False
             win.lift()
         except tk.TclError:
             state["off"] = None
@@ -2534,6 +2555,7 @@ def make_draggable(win, *widgets) -> None:
         off = state.get("off")
         if not off:
             return
+        state["moved"] = True
         state["target"] = (int(e.x_root - off[0]), int(e.y_root - off[1]))
         if state.get("job") is None:
             state["job"] = win.after(0, apply)
@@ -2553,22 +2575,9 @@ def make_draggable(win, *widgets) -> None:
         if state.get("job") is None:
             apply()
 
-    targets = []
-    for w in widgets:
-        if w is None:
-            continue
-        targets.append(w)
-        try:
-            for child in w.winfo_children():
-                if isinstance(child, tk.Label) and \
-                        str(child.cget("cursor")) != "hand2":
-                    targets.append(child)
-        except tk.TclError:
-            pass
-    for w in targets:
-        w.bind("<ButtonPress-1>", press, add="+")
-        w.bind("<B1-Motion>", motion, add="+")
-        w.bind("<ButtonRelease-1>", release, add="+")
+    win.bind("<ButtonPress-1>", press, add="+")
+    win.bind("<B1-Motion>", motion, add="+")
+    win.bind("<ButtonRelease-1>", release, add="+")
 
 
 def force_foreground(win) -> None:
@@ -7728,6 +7737,13 @@ class App:
             log("切换主题失败：\n" + traceback.format_exc())
             return
 
+        settings_pos = None
+        for w in list(self.root.winfo_children()):
+            try:
+                if isinstance(w, SettingsWindow):
+                    settings_pos = (w.winfo_x(), w.winfo_y())
+            except Exception:
+                pass
         for cls_name in ("SettingsWindow", "AchievementsWindow", "HistoryWindow",
                          "PresetWindow", "HotkeyWindow", "LongShotPreview",
                          "PinWindow"):
@@ -7740,6 +7756,14 @@ class App:
                         w.destroy()
             except Exception:
                 continue
+        if settings_pos is not None:
+            # 设置面板之前是开着的：换个主题重建一个，位置保持不变
+            try:
+                sw = SettingsWindow(self.root, self)
+                self.root.update_idletasks()
+                sw.geometry(f"+{settings_pos[0]}+{settings_pos[1]}")
+            except Exception:
+                log("重建设置面板失败：\n" + traceback.format_exc())
 
         win = getattr(self, "win", None)
         if win is None or not alive(win):
