@@ -1858,8 +1858,43 @@ class MarkdownView(tk.Frame):
             out.append("")
         return "\n".join(out)
 
+    # 流式期间的纯文本追加：只在末尾没出现结构性标记时才走，
+    # 结束时会再完整渲染一次，保证格式正确。
+    _STRUCT_RE = re.compile(
+        r"\n\s*(?:```|#{1,6}\s|[-*•]\s|\d+[.)]\s|\||>|==+$)", re.M)
+
+    def _try_append(self, md: str) -> bool:
+        prev = getattr(self, "_last_md", "")
+        if not prev or not md.startswith(prev):
+            return False
+        tail = md[len(prev):]
+        if not tail or self._STRUCT_RE.search(tail):
+            return False
+        # 尾部第一行也可能正好是结构性标记（前面那个换行已经在上一次的 prev 里）
+        if re.match(r"\s*(?:```|#{1,6}\s|[-*•]\s|\d+[.)]\s|\||>)", tail):
+            return False
+        # 代码块没闭合、或尾部含行内标记时，纯文本追加会破坏样式，交给完整渲染
+        if md.count("```") % 2:
+            return False
+        if any(ch in tail for ch in "`*|#"):
+            return False
+        try:
+            t = self.text
+            at_bottom = t.yview()[1] >= 0.999
+            t.configure(state="normal")
+            t.insert("end", tail, "body")
+            t.configure(state="disabled")
+            self._last_md = md
+            if at_bottom:
+                t.see("end")
+            return True
+        except tk.TclError:
+            return False
+
     def render(self, md: str) -> None:
         md = self._tidy(md)
+        if getattr(self, "_streaming", False) and self._try_append(md):
+            return
         self._last_md = md
         t = self.text
         try:
@@ -2574,10 +2609,59 @@ def make_draggable(win, *_ignored) -> None:
         state["off"] = None
         if state.get("job") is None:
             apply()
+        cb = getattr(win, "_on_move_done", None)
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     win.bind("<ButtonPress-1>", press, add="+")
     win.bind("<B1-Motion>", motion, add="+")
     win.bind("<ButtonRelease-1>", release, add="+")
+
+
+def remember_position(win, app, key: str) -> None:
+    """恢复上次窗口位置，并在拖动结束/关闭时写回 config.json。"""
+    cfg = getattr(app, "cfg", None)
+    if cfg is None:
+        return
+    pos = (cfg.get("win_pos") or {}).get(key)
+    if isinstance(pos, (list, tuple)) and len(pos) == 2:
+        try:
+            x, y = int(pos[0]), int(pos[1])
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            if -S(40) <= x <= sw - S(120) and -S(40) <= y <= sh - S(80):
+                win.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+
+    def save() -> None:
+        try:
+            d = dict(cfg.get("win_pos") or {})
+            d[key] = [int(win.winfo_x()), int(win.winfo_y())]
+            cfg["win_pos"] = d
+            save_config(cfg)
+        except Exception:
+            pass
+
+    win._on_move_done = save
+    win.bind("<Destroy>", lambda e: save() if e.widget is win else None, add="+")
+
+    # 去抖：Configure 变化 600ms 后也存一次（覆盖键盘/程序改位置的情况）
+    def later(_e=None):
+        job = getattr(win, "_pos_job", None)
+        if job:
+            try:
+                win.after_cancel(job)
+            except tk.TclError:
+                pass
+        try:
+            win._pos_job = win.after(600, save)
+        except tk.TclError:
+            pass
+
+    win.bind("<Configure>", later, add="+")
 
 
 def force_foreground(win) -> None:
@@ -3871,6 +3955,7 @@ class LongShotPreview(tk.Toplevel):
         self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
         self.deiconify()
         self.lift()
+        remember_position(self, self.app, "longshot")
         self.bind("<Escape>", lambda e: self.destroy())
         self.after(30, lambda: apply_popup_chrome(self))
         self.after(60, lambda: set_rounded_region(self, S(12)))
@@ -4122,6 +4207,7 @@ class SettingsWindow(tk.Toplevel):
         self.geometry(f"{w}x{h}+{(sw_ - w) // 2}+{max(0, (sh_ - h) // 2)}")
         self.deiconify()
         self.lift()
+        remember_position(self, self.app, "settings")
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self._save())
         self.bind("<Tab>", lambda e: self._focus_next(1))
@@ -4422,6 +4508,19 @@ class SettingsWindow(tk.Toplevel):
     def _toggle(self, key: str) -> None:
         val = bool(self.toggle_btns[key]._on)
         if key == "dark_theme":
+            busy = False
+            try:
+                w = getattr(self.app, "win", None)
+                busy = bool(w is not None and alive(w) and getattr(w, "busy", False))
+            except Exception:
+                busy = False
+            if busy:
+                try:
+                    self.toggle_btns[key].set(not val, animate=False)
+                except Exception:
+                    pass
+                self.app.toast("正在生成回答，等结束再切换主题")
+                return
             self.cfg["theme"] = "dark" if val else "light"
             if hasattr(self.app, "apply_theme_live"):
                 self.app.apply_theme_live(val)
@@ -4440,121 +4539,6 @@ class SettingsWindow(tk.Toplevel):
         self.destroy()
 
 
-class ToolTip:
-    """悬停 0.4 秒后浮出的圆角提示条。"""
-
-    _current = None
-
-    def __init__(self, widget, text: str, delay: int = 400):
-        self.widget = widget
-        self.text = text
-        self.delay = delay
-        self._job = None
-        widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
-        widget.bind("<ButtonPress>", self._hide, add="+")
-
-    def _schedule(self, _e=None) -> None:
-        self._cancel()
-        try:
-            self._job = self.widget.after(self.delay, self._show)
-        except tk.TclError:
-            self._job = None
-
-    def _cancel(self) -> None:
-        if self._job is not None:
-            try:
-                self.widget.after_cancel(self._job)
-            except tk.TclError:
-                pass
-            self._job = None
-
-    def _hide(self, _e=None) -> None:
-        self._cancel()
-        if ToolTip._current is not None:
-            try:
-                ToolTip._current.destroy()
-            except tk.TclError:
-                pass
-            ToolTip._current = None
-
-    def _show(self) -> None:
-        self._job = None
-        if not alive(self.widget):
-            return
-        self._hide()
-        try:
-            tip = tk.Toplevel(self.widget)
-            tip.overrideredirect(True)
-            tip.attributes("-topmost", True)
-            tip.configure(bg=C["border"])
-            tk.Label(tip, text=self.text, bg=C["window"], fg=C["text"],
-                     font=(FONT_UI, F(10)), padx=S(9), pady=S(4)).pack(
-                padx=1, pady=1)
-            tip.update_idletasks()
-            w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
-            wx = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
-            wy = self.widget.winfo_rooty() + self.widget.winfo_height() + S(6)
-            sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
-            x = max(S(6), min(wx - w // 2, sw - w - S(6)))
-            y = min(wy, sh - h - S(6))
-            tip.geometry(f"{w}x{h}+{int(x)}+{int(y)}")
-            tip.after(10, lambda: (set_rounded_region(tip, S(8)),
-                       apply_popup_chrome(tip)))
-            ToolTip._current = tip
-        except tk.TclError:
-            pass
-
-
-class PinWindow(tk.Toplevel):
-    """把截图钉在屏幕上：置顶、可拖动、右键或 Esc 关闭。"""
-
-    def __init__(self, master, image: Image.Image):
-        super().__init__(master)
-        self.overrideredirect(True)
-        self.attributes("-topmost", True)
-        self.configure(bg=C["window"])
-
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        img = image.copy()
-        limit_w, limit_h = sw * 0.55, sh * 0.75
-        scale = min(limit_w / img.width, limit_h / img.height, 1.0)
-        if scale < 1:
-            img = img.resize((max(1, int(img.width * scale)),
-                              max(1, int(img.height * scale))), Image.LANCZOS)
-        self._photo = ImageTk.PhotoImage(img)
-        lbl = tk.Label(self, image=self._photo, bd=0, bg=C["window"],
-                       cursor="fleur")
-        lbl.pack(padx=1, pady=1)
-        self._lbl = lbl
-
-        self.geometry(f"+{max(0, (sw - img.width) // 2)}+{max(0, (sh - img.height) // 2 - 40)}")
-        self.after(30, lambda: apply_popup_chrome(self))
-
-        self._off = None
-        lbl.bind("<ButtonPress-1>", self._press)
-        lbl.bind("<B1-Motion>", self._move)
-        lbl.bind("<Double-Button-1>", lambda e: self.close())
-        lbl.bind("<Button-3>", lambda e: self.close())
-        self.bind("<Escape>", lambda e: self.close())
-        _PINNED.append(self)
-
-    def _press(self, event) -> None:
-        self._off = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
-
-    def _move(self, event) -> None:
-        if not self._off:
-            return
-        dx, dy = self._off
-        self.geometry(f"+{int(event.x_root - dx)}+{int(event.y_root - dy)}")
-
-    def close(self) -> None:
-        try:
-            self.destroy()
-        except tk.TclError:
-            pass
-        if self in _PINNED:
-            _PINNED.remove(self)
 
 
 def click_sound() -> bytes | None:
@@ -6061,11 +6045,30 @@ def _thumb_from_b64(data: str):
         return None
 
 
+HISTORY_MAX = 500        # 历史最多保留 500 条，超出自动裁剪
+
+
+def _trim_history() -> None:
+    """历史超过上限时保留最近的一部分，避免文件无限增长。"""
+    try:
+        if not HISTORY_PATH.exists():
+            return
+        lines = HISTORY_PATH.read_text(encoding="utf-8").splitlines()
+        if len(lines) <= HISTORY_MAX:
+            return
+        keep = lines[-HISTORY_MAX:]
+        HISTORY_PATH.write_text("\n".join(keep) + "\n", encoding="utf-8")
+        log(f"历史超过 {HISTORY_MAX} 条，已裁剪到 {len(keep)} 条")
+    except Exception:
+        pass
+
+
 def history_append(record: dict) -> None:
     try:
         import json as _json
         with open(HISTORY_PATH, "a", encoding="utf-8") as f:
             f.write(_json.dumps(record, ensure_ascii=False) + "\n")
+        _trim_history()
     except Exception:
         log("写历史失败：\n" + traceback.format_exc())
 
@@ -7308,6 +7311,7 @@ class ResultWindow(tk.Toplevel):
                 delta = ""
         if delta:
             self.doc += delta
+            self.view._streaming = True
             now = time.perf_counter()
             if len(delta) >= 60 or now - getattr(self, "_render_t", 0) > 0.09:
                 self._render_t = now
@@ -7345,6 +7349,7 @@ class ResultWindow(tk.Toplevel):
             log("保存历史失败：\n" + traceback.format_exc())
 
     def finish(self, usage: dict) -> None:
+        self.view._streaming = False
         self.busy = False
         dt = time.time() - self._started
         with self._lock:
@@ -7401,6 +7406,7 @@ class ResultWindow(tk.Toplevel):
         self.status_dot.itemconfigure(self._dot_item, fill=C["err"])
 
     def fail(self, msg: str) -> None:
+        self.view._streaming = False
         self.busy = False
         try:
             self._stop_visual()
@@ -7737,6 +7743,20 @@ class App:
             log("切换主题失败：\n" + traceback.format_exc())
             return
 
+        reopen = []
+        for w in list(self.root.winfo_children()):
+            try:
+                for cls, factory in (
+                    (SettingsWindow, lambda: SettingsWindow(self.root, self)),
+                    (AchievementsWindow, lambda: AchievementsWindow(self.root, self)),
+                    (PresetWindow, lambda: PresetWindow(self.root, self)),
+                    (HotkeyWindow, lambda: HotkeyWindow(self.root, self)),
+                ):
+                    if isinstance(w, cls):
+                        reopen.append(factory)
+                        break
+            except Exception:
+                continue
         settings_pos = None
         for w in list(self.root.winfo_children()):
             try:
@@ -7756,14 +7776,19 @@ class App:
                         w.destroy()
             except Exception:
                 continue
-        if settings_pos is not None:
-            # 设置面板之前是开着的：换个主题重建一个，位置保持不变
+        for make in reopen:
             try:
-                sw = SettingsWindow(self.root, self)
-                self.root.update_idletasks()
-                sw.geometry(f"+{settings_pos[0]}+{settings_pos[1]}")
+                make()             # 新主题重建；位置由 remember_position 恢复
             except Exception:
-                log("重建设置面板失败：\n" + traceback.format_exc())
+                log("重建窗口失败：\n" + traceback.format_exc())
+        if settings_pos is not None:
+            try:
+                self.root.update_idletasks()
+                for w in list(self.root.winfo_children()):
+                    if isinstance(w, SettingsWindow):
+                        w.geometry(f"+{settings_pos[0]}+{settings_pos[1]}")
+            except Exception:
+                pass
 
         win = getattr(self, "win", None)
         if win is None or not alive(win):

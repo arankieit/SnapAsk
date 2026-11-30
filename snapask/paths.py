@@ -53,11 +53,30 @@ STATS_PATH = DATA_DIR / "stats.json"
 HISTORY_PATH = DATA_DIR / "history.jsonl"
 
 
+LOG_MAX_BYTES = 512 * 1024
+
+
+def _rotate_log() -> None:
+    """日志超过 512KB 就轮转成 app.log.1（只留一份，避免无限增长）。"""
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
+            backup = LOG_PATH.with_suffix(LOG_PATH.suffix + ".1")
+            try:
+                if backup.exists():
+                    backup.unlink()
+            except OSError:
+                pass
+            LOG_PATH.replace(backup)
+    except Exception:
+        pass
+
+
 def log(msg: str) -> None:
     """追加一行带时间戳的日志（同时 print 到 stderr 便于调试）。"""
     try:
         from datetime import datetime
         stamp = datetime.now().strftime("%H:%M:%S")
+        _rotate_log()
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(f"[{stamp}] {msg}\n")
     except Exception:
