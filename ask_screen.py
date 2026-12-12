@@ -1727,7 +1727,7 @@ class MarkdownView(tk.Frame):
 
     def scroll_to_bottom(self) -> None:
         try:
-            self.text.see("end")
+            self.text.yview_moveto(1.0)
             self._at_bottom = True
         except tk.TclError:
             pass
@@ -1886,7 +1886,7 @@ class MarkdownView(tk.Frame):
             t.configure(state="disabled")
             self._last_md = md
             if at_bottom:
-                t.see("end")
+                t.yview_moveto(1.0)
             return True
         except tk.TclError:
             return False
@@ -4180,11 +4180,13 @@ class SettingsWindow(tk.Toplevel):
 
         row = self._row(self.pages['other'])
         self._label(row, "预设问题")
-        PillButton(row, f"{len(self.cfg.get('ask_presets') or [])} 个  ›",
-                   lambda: PresetWindow(self, self.app), bg=C["panel2"],
-                   hover=C["hover"], fg=C["dim"], font=(FONT_UI, F(11)),
-                   padx=S(12), height=S(28), radius=S(14),
-                   min_width=S(90)).pack(side="right")
+        self.preset_btn = PillButton(
+            row, "", lambda: PresetWindow(self, self.app, on_change=self._refresh_preset),
+            bg=C["panel2"], hover=C["hover"], fg=C["dim"],
+            font=(FONT_UI, F(11)), padx=S(12), height=S(28), radius=S(14),
+            min_width=S(90))
+        self.preset_btn.pack(side="right")
+        self._refresh_preset()
 
         row = self._row(self.pages['other'])
         self._label(row, "诊断")
@@ -4536,6 +4538,13 @@ class SettingsWindow(tk.Toplevel):
         except tk.TclError:
             pass
         return "break"
+
+    def _refresh_preset(self) -> None:
+        try:
+            n = len(self.cfg.get("ask_presets") or [])
+            self.preset_btn.itemconfigure(self.preset_btn._text, text=f"{n} 个  ›")
+        except Exception:
+            pass
 
     def _refresh_startup(self) -> None:
         self.startup_btn.set(startup_enabled(), animate=False)
@@ -7333,10 +7342,6 @@ class ResultWindow(tk.Toplevel):
             pass
         self._animate()
 
-        try:
-            self._trim_old_images()
-        except Exception:
-            pass
         content = [{"type": "text", "text": question}]
         for im in images:
             content.append({"type": "image_url",
@@ -7348,6 +7353,10 @@ class ResultWindow(tk.Toplevel):
                                      for m in self.messages):
             self.messages.insert(0, {"role": "system", "content": persona_prompt})
         self.messages.append({"role": "user", "content": content})
+        try:
+            self._trim_old_images()
+        except Exception:
+            pass
         if not first:
             label = "追加图片" if images else "追问"
             self.doc += f"\n\n**▸ {label}：** {question}\n\n"
@@ -7478,7 +7487,7 @@ class ResultWindow(tk.Toplevel):
 
         try:
             if self.view.text.yview()[1] > 0.9:
-                self.view.text.see("end")
+                self.view.text.yview_moveto(1.0)
                 self.view.sb.set(*self.view.text.yview())
         except tk.TclError:
             pass
@@ -7522,11 +7531,20 @@ class ResultWindow(tk.Toplevel):
             self.app.toast("没有可重试的请求")
             return
         question, images, first = last
-        # 把上一轮的半成品回答从消息里摘掉，避免堆叠
-        if self.messages and self.messages[-1].get("role") == "user":
-            pass
-        elif self.messages and self.messages[-1].get("role") == "assistant":
+        # 把上一轮的半成品回答 + 问句一起摘掉，避免重发后同一句出现两次
+        if self.messages and self.messages[-1].get("role") == "assistant":
             self.messages.pop()
+        if self.messages and self.messages[-1].get("role") == "user":
+            tail = self.messages[-1].get("content")
+            same = True
+            if isinstance(tail, list):
+                texts = [p.get("text", "") for p in tail
+                         if p.get("type") == "text"]
+                same = any(question == t for t in texts)
+            elif isinstance(tail, str):
+                same = tail == question
+            if same:
+                self.messages.pop()
         self.doc = ""
         self.view.render("")
         self._retry_btn.place_forget()
@@ -7900,8 +7918,7 @@ class App:
             except Exception:
                 pass
         for cls_name in ("SettingsWindow", "AchievementsWindow", "HistoryWindow",
-                         "PresetWindow", "HotkeyWindow", "LongShotPreview",
-                         "PinWindow"):
+                         "PresetWindow", "HotkeyWindow", "LongShotPreview"):
             cls = globals().get(cls_name)
             if cls is None:
                 continue

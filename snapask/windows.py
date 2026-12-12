@@ -13,13 +13,6 @@ from pathlib import Path
 import tkinter as tk
 from PIL import Image, ImageTk
 
-_NEEDED = (
-    "C", "S", "F", "FONT_UI", "FONT_MONO", "APP_NAME", "APP_VERSION",
-    "PillButton", "ToggleSwitch", "ToolTip", "TextPrompt", "MarkdownView",
-    "apply_popup_chrome", "set_rounded_region", "ACHIEVEMENTS", "DATA_DIR",
-    "HISTORY_PATH", "log", "alive", "rounded_photo", "copy_icon",
-    "window_glyph", "tool_icon", "save_config", "open_history_row",
-)
 
 
 def install(host_globals: dict) -> None:
@@ -445,10 +438,11 @@ class HotkeyWindow(tk.Toplevel):
 class PresetWindow(tk.Toplevel):
     """编辑提问条上的预设问题。"""
 
-    def __init__(self, master, app):
+    def __init__(self, master, app, on_change=None):
         super().__init__(master)
         self.app = app
         self.cfg = app.cfg
+        self.on_change = on_change
         self.withdraw()
         self.overrideredirect(True)
         self.attributes("-topmost", True)
@@ -522,6 +516,13 @@ class PresetWindow(tk.Toplevel):
             kill.pack(side="right")
             kill.bind("<Button-1>", lambda e, idx=i: self._remove(idx))
 
+    def _notify(self) -> None:
+        try:
+            if self.on_change:
+                self.on_change()
+        except Exception:
+            pass
+
     def _persist(self) -> None:
         save_config(self.cfg)
         self._render()
@@ -541,6 +542,7 @@ class PresetWindow(tk.Toplevel):
         self.cfg["ask_presets"] = presets
         self.entry.delete(0, "end")
         self._persist()
+        self._notify()
         self.app.toast("已添加预设")
 
     def _remove(self, idx: int) -> None:
@@ -549,4 +551,5 @@ class PresetWindow(tk.Toplevel):
             presets.pop(idx)
             self.cfg["ask_presets"] = presets
             self._persist()
+            self._notify()
 
