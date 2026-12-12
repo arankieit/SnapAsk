@@ -221,6 +221,7 @@ def t_hist():
     A.HISTORY_MAX = 3
     for i in range(6):
         A.history_append({"q": f"t{i}"})
+    A._trim_history(force=True)      # 批量检查：默认每 25 次才扫一次
     lines = p.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 3, f"历史条数 {len(lines)}"
     p.write_text(orig, encoding="utf-8")

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  check:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,7 +16,26 @@ jobs:
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          pip install pillow requests pyinstaller
+          pip install -r requirements.txt pyinstaller
+      - name: Compile all
+        run: python -m compileall -q ask_screen.py snapask tests bench
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Feature checklist
+        run: python bench/check_features.py
+
+  build:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
       - name: Build exe
         run: |
           pyinstaller --noconfirm --clean --onefile --windowed ^

@@ -4279,8 +4279,10 @@ class SettingsWindow(tk.Toplevel):
                 scrollregion=(0, 0, max(1, self._scroll_inner.winfo_reqwidth()), need))
             self.geometry(f"{self.winfo_width()}x{h}+{self.winfo_x()}+{self.winfo_y()}")
             self.update_idletasks()
-            # 变高之后必须重设圆角区域和投影，否则窗口会被旧区域裁掉下半部分
-            set_rounded_region(self, S(12))
+            # 高度没变就别重设区域（省一次 SetWindowRgn + 重排）
+            if abs(h - getattr(self, "_last_h", -1)) > 2:
+                self._last_h = h
+                set_rounded_region(self, S(12))
             try:
                 shadow = getattr(self, "_shadow", None)
                 if shadow is not None:
@@ -4430,10 +4432,25 @@ class SettingsWindow(tk.Toplevel):
         self.after(100, poll)
 
     def _use_local_model(self) -> None:
-        if self.app._use_ollama():
-            self._refresh()
-        else:
+        """点一下：可用就列出本地模型让你选，否则给提示。"""
+        base = str(self.cfg.get("ollama_base") or "http://127.0.0.1:11434")
+        model = str(self.cfg.get("ollama_model") or "qwen2.5vl:7b")
+        client = OllamaClient(base, model)
+        models = client.list_models()
+        if not models:
             self.app.toast("没检测到 ollama；先运行 `ollama serve` 并 pull 一个视觉模型")
+            return
+        if len(models) == 1:
+            self._apply_ollama(models[0])
+            return
+        popup_menu(self.ollama_btn, models, model, self._apply_ollama)
+
+    def _apply_ollama(self, name: str) -> None:
+        self.cfg["ollama_model"] = name
+        save_config(self.cfg)
+        if self.app._use_ollama():
+            self._set_ollama_state(True)
+            self.app.toast(f"本地模型：{name}")
 
     def _export_templates(self) -> None:
         """把预设问题、人格、默认提问导出成一个可分享的 JSON。"""
@@ -4798,8 +4815,22 @@ def _find_overlap(top: Image.Image, bottom: Image.Image,
         return 0
 
 
-def _wait_stable(bbox, timeout: float = 0.9):
+def _status(cb, text: str) -> None:
+    if cb is None:
+        return
+    try:
+        cb(text)
+    except Exception:
+        pass
+
+
+def _wait_stable(bbox, timeout: float = 0.6, on_wait=None):
     """反复抓帧直到画面稳定（两帧几乎一致），返回稳定帧；超时返回最后一帧。"""
+    if on_wait is not None:
+        try:
+            on_wait()
+        except Exception:
+            pass
     prev = _grab_bbox(bbox)
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < timeout:
@@ -4817,13 +4848,13 @@ def _wait_stable(bbox, timeout: float = 0.9):
 
 
 def scroll_capture(bbox, max_frames: int = 12, on_progress=None,
-                   cancel=None, target_ratio: float = 0.30):
+                   cancel=None, target_ratio: float = 0.30, on_status=None):
     """自动滚动拼接长截图：稳定等待 + 自适应步长 + 进度回调 + 可中断。"""
     try:
         x1, y1, x2, y2 = [int(v) for v in bbox]
         cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
         H = max(1, y2 - y1)
-        prev = _wait_stable(bbox)
+        prev = _wait_stable(bbox, on_wait=lambda: _status(on_status, "等待渲染…"))
         canvas = prev.copy()
         frames = 1
         notches = 4
@@ -4833,7 +4864,8 @@ def scroll_capture(bbox, max_frames: int = 12, on_progress=None,
             if cancel is not None and cancel.is_set():
                 break
             _scroll_at(cx, cy, notches)
-            frame = _wait_stable(bbox)
+            frame = _wait_stable(
+                bbox, on_wait=lambda: _status(on_status, "等待渲染…"))
             if frame.size != prev.size:
                 break
             if _mostly_same(prev, frame, thr=0.002):
@@ -4841,7 +4873,8 @@ def scroll_capture(bbox, max_frames: int = 12, on_progress=None,
             overlap = _find_overlap(prev, frame, expected_delta=last_delta)
             if overlap <= 8:
                 _scroll_at(cx, cy, -max(1, notches // 2))
-                frame = _wait_stable(bbox)
+                frame = _wait_stable(
+                    bbox, on_wait=lambda: _status(on_status, "回退重试…"))
                 overlap = _find_overlap(prev, frame, expected_delta=last_delta)
                 if overlap <= 8:
                     break
@@ -4861,6 +4894,7 @@ def scroll_capture(bbox, max_frames: int = 12, on_progress=None,
                     on_progress(frames, canvas.height)
                 except Exception:
                     pass
+            _status(on_status, "长截图中…")
             if delta > 0:
                 notches = max(1, min(6, int(round(notches * target_delta / delta))))
             if canvas.height > 16000:
@@ -5238,6 +5272,16 @@ class AskBar(tk.Toplevel):
         try:
             self.geometry(f"+{t[0]}+{t[1]}")
         except tk.TclError:
+            return
+        # 记住提问条位置：剪贴板触发时按上次位置出现
+        try:
+            cfg = self.cfg
+            if cfg is not None:
+                d = dict(cfg.get("win_pos") or {})
+                d["askbar"] = [int(t[0]), int(t[1])]
+                cfg["win_pos"] = d
+                save_config(cfg)
+        except Exception:
             pass
 
     def _fit(self, focus: bool = False) -> None:
@@ -6131,11 +6175,23 @@ def _thumb_from_b64(data: str):
 HISTORY_MAX = 500        # 历史最多保留 500 条，超出自动裁剪
 
 
-def _trim_history() -> None:
-    """历史超过上限时保留最近的一部分，避免文件无限增长。"""
+_HISTORY_CHECK_EVERY = 25      # 每追加 25 条才检查一次
+_history_writes = 0
+
+
+def _trim_history(force: bool = False) -> None:
+    """历史超过上限时保留最近的一部分，避免文件无限增长。
+
+    默认每 25 次追加才检查，避免每次写都读整个文件。
+    """
+    global _history_writes
     try:
         if not HISTORY_PATH.exists():
             return
+        _history_writes += 1
+        if not force and _history_writes < _HISTORY_CHECK_EVERY:
+            return
+        _history_writes = 0
         lines = HISTORY_PATH.read_text(encoding="utf-8").splitlines()
         if len(lines) <= HISTORY_MAX:
             return
@@ -7430,9 +7486,20 @@ class ResultWindow(tk.Toplevel):
             self.doc += delta
             self.view._streaming = True
             now = time.perf_counter()
-            if len(delta) >= 60 or now - getattr(self, "_render_t", 0) > 0.09:
+            n = len(self.doc)
+            # 文档越长，Tk 每次重排越贵：逐步放宽刷新间隔，肉眼仍跟得上
+            gap = 0.09 if n < 6000 else (0.13 if n < 15000 else 0.17)
+            # 再按实测渲染耗时自适应：一次要 200ms 就别 90ms 刷一次
+            avg_ms = getattr(self, "_render_avg_ms", 0.0)
+            if avg_ms > 25:
+                gap = min(0.35, max(gap, avg_ms * 2.5 / 1000))
+            min_chunk = 60 if n < 6000 else 120
+            if len(delta) >= min_chunk or now - getattr(self, "_render_t", 0) > gap:
                 self._render_t = now
+                t0 = time.perf_counter()
                 self.view.render(self.doc)
+                cost = (time.perf_counter() - t0) * 1000
+                self._render_avg_ms = (avg_ms * 0.7 + cost * 0.3) if avg_ms else cost
             if self._follow:
                 self.view.scroll_to_bottom()
             self._refresh_bottom_btn()
@@ -8082,6 +8149,13 @@ class App:
                 self._open_settings_any()
             elif cmd == "quit":
                 self.quit()
+        elif kind == "longshot_status":
+            hud = getattr(self, "_long_hud", None)
+            if hud is not None:
+                try:
+                    hud.set_text(payload)
+                except tk.TclError:
+                    pass
         elif kind == "longshot_progress":
             n, h = payload
             hud = getattr(self, "_long_hud", None)
@@ -8266,10 +8340,14 @@ class App:
     def _open_askbar_from_clip(self, img) -> None:
         if self.askbar is not None or self.overlay is not None:
             return
-        try:
-            px, py = self.root.winfo_pointerxy()
-        except tk.TclError:
-            px, py = 400, 300
+        saved = (self.cfg.get("win_pos") or {}).get("askbar")
+        if isinstance(saved, (list, tuple)) and len(saved) == 2:
+            px, py = int(saved[0]), int(saved[1])
+        else:
+            try:
+                px, py = self.root.winfo_pointerxy()
+            except tk.TclError:
+                px, py = 400, 300
         # 用一个很小的框当锚点，让提问条出现在鼠标（也就是刚复制图片）的位置
         pad = S(6)
         bbox = (int(px - pad), int(py - pad), int(px + pad), int(py + pad))
@@ -8321,7 +8399,8 @@ class App:
                 shot = scroll_capture(
                     bbox, max_frames=frames, cancel=self._long_cancel,
                     on_progress=lambda n, h: self.q.put(("longshot_progress",
-                                                         (n, h))))
+                                                         (n, h))),
+                    on_status=lambda s: self.q.put(("longshot_status", s)))
                 self._long_result["shot"] = shot
             except Exception:
                 log(traceback.format_exc())
