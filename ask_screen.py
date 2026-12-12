@@ -6466,6 +6466,10 @@ class ResultWindow(tk.Toplevel):
         self.btn_speak.pack(side="right", padx=(0, S(4)))
         ToolTip(self.btn_speak, "朗读回答（Ctrl+R）")
 
+        self._key_btn = PillButton(bar, "填写 Key", self._edit_key_inline,
+                                   bg=C["accent_soft"], hover="#dfe6ff",
+                                   fg=C["accent"], font=(FONT_UI, F(11)),
+                                   padx=S(12), height=S(26), radius=S(13))
         self._retry_btn = PillButton(bar, "重试", self._retry, bg=C["accent_soft"],
                                      hover="#dfe6ff", fg=C["accent"],
                                      font=(FONT_UI, F(11)), padx=S(12),
@@ -7392,6 +7396,12 @@ class ResultWindow(tk.Toplevel):
         self.status_lbl.configure(text="正在分析", fg=C["dimmer"])
         self.status_dot.itemconfigure(self._dot_item, fill=C["accent"])
         self._dots = 0
+        for btn in (getattr(self, "_retry_btn", None),
+                    getattr(self, "_key_btn", None)):
+            try:
+                btn.place_forget()
+            except Exception:
+                pass
         try:
             self.send.set_busy(True)
         except Exception:
@@ -7614,8 +7624,34 @@ class ResultWindow(tk.Toplevel):
                 self.messages.pop()
         self.doc = ""
         self.view.render("")
-        self._retry_btn.place_forget()
+        for btn in (getattr(self, "_retry_btn", None),
+                    getattr(self, "_key_btn", None)):
+            try:
+                btn.place_forget()
+            except Exception:
+                pass
         self._start_turn(question, images, first)
+
+    def _edit_key_inline(self) -> None:
+        """错误提示里的"填写 Key"：就地补 Key 并重试。"""
+        try:
+            val = TextPrompt.ask(self, "DeepSeek API Key",
+                                 "粘贴以 sk- 开头的 Key…")
+        except Exception:
+            log("输入 Key 失败：\n" + traceback.format_exc())
+            return
+        val = (val or "").strip()
+        if not val:
+            return
+        self.cfg["api_key"] = val
+        save_config(self.cfg)
+        try:
+            self.app.key = val
+            self.app.client.key = val
+        except Exception:
+            pass
+        self.app.toast("API Key 已保存，正在重试")
+        self._retry()
 
     def fail(self, msg: str) -> None:
         self.view._streaming = False
@@ -7631,6 +7667,13 @@ class ResultWindow(tk.Toplevel):
         else:
             self.doc += f"\n\n> ⚠️ {msg}\n"
         self.view.render(self.doc)
+        if "API Key" in msg or "401" in msg:
+            try:
+                self._key_btn.place(relx=1.0, x=-S(96), y=S(52), anchor="ne")
+                self._key_btn.lift()
+            except Exception:
+                pass
+            return
         retryable = any(k in msg for k in (
             "超时", "连接", "网络", "服务端", "繁忙", "网关", "太频繁", "HTTP 5"))
         if retryable:
@@ -8625,9 +8668,90 @@ class App:
 # 入口
 # --------------------------------------------------------------------------
 
+def _selftest() -> int:
+    """以 __main__ 方式自检：创建关键窗口后立即销毁，返回 0 表示全部通过。"""
+    root = None
+    fails = []
+    try:
+        enable_dpi_awareness()
+        root = tk.Tk()
+        root.withdraw()
+        setup_named_fonts()
+        cfg = load_config()
+        set_theme(str(cfg.get("theme") or "light") == "dark")
+
+        class _C:
+            model = "deepseek-flash"
+
+            def chat_stream(self, *a, **k):
+                return "", {}
+
+        class _A:
+            def __init__(self):
+                self.cfg = cfg
+                self.root = root
+                self.key = "sk-selftest"
+                self.q = queue.Queue()
+                self.stats = Stats()
+                self.initial_prompt = "test"
+                self.win = None
+                self.client = _C()
+                self.askbar = None
+                self.overlay = None
+
+            def toast(self, *a, **k):
+                pass
+
+            def _stats_event(self, *a, **k):
+                pass
+
+            def rebind_hotkeys(self):
+                pass
+
+        app = _A()
+        for name in ("SettingsWindow", "AchievementsWindow", "HistoryWindow",
+                     "HotkeyWindow", "PresetWindow"):
+            try:
+                cls = globals()[name]
+                w = cls(root, app)
+                root.update()
+                w.destroy()
+                root.update()
+                print(f"OK   {name}")
+            except Exception as exc:  # noqa: BLE001
+                fails.append(name)
+                print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+        try:
+            bar = AskBar(root, Image.new("RGB", (200, 120), "#dde"),
+                         (200, 200, 700, 420), on_submit=lambda q: None,
+                         on_cancel=lambda: None, presets=[], client=_C(),
+                         cfg=dict(cfg))
+            root.update()
+            bar._cancel()
+            root.update()
+            print("OK   AskBar")
+        except Exception as exc:  # noqa: BLE001
+            fails.append("AskBar")
+            print(f"FAIL AskBar: {type(exc).__name__}: {exc}")
+        print("SELFTEST:", "PASS" if not fails else f"FAIL {fails}")
+        return 0 if not fails else 1
+    except Exception:
+        print("SELFTEST: CRASH\n" + traceback.format_exc())
+        return 1
+    finally:
+        try:
+            if root is not None:
+                root.destroy()
+        except Exception:
+            pass
+
+
 def main() -> int:
     enable_dpi_awareness()
     args = set(sys.argv[1:])
+
+    if "--selftest" in args:
+        return _selftest()
 
     if "--capture" in args:
         if acquire_instance():
@@ -8655,6 +8779,14 @@ def main() -> int:
             pass
         return 0
 
+    try:
+        _missing = [n for n in ("HistoryWindow", "AchievementsWindow",
+                                "HotkeyWindow", "PresetWindow")
+                    if n not in globals()]
+        log("窗口类检查: " + ("OK" if not _missing else f"缺失 {_missing}"))
+    except Exception:
+        pass
+
     cfg = load_config()
     try:
         set_theme(str(cfg.get("theme") or "light") == "dark")
@@ -8671,6 +8803,21 @@ def main() -> int:
     return 0
 
 
+# --------------------------------------------------------------------------
+# 独立窗口类（历史 / 成就 / 快捷键 / 预设）已搬到 snapask/windows.py
+# --------------------------------------------------------------------------
+try:
+    from snapask import windows as _win_mod
+
+    _win_mod.install(globals())
+    HistoryWindow = _win_mod.HistoryWindow
+    AchievementsWindow = _win_mod.AchievementsWindow
+    HotkeyWindow = _win_mod.HotkeyWindow
+    PresetWindow = _win_mod.PresetWindow
+except Exception:  # 拆包失败也不该拦住程序启动
+    log("加载 snapask.windows 失败：\n" + traceback.format_exc())
+
+
 if __name__ == "__main__":
     try:
         sys.exit(main())
@@ -8685,16 +8832,3 @@ if __name__ == "__main__":
         raise
 
 
-# --------------------------------------------------------------------------
-# 独立窗口类（历史 / 成就 / 快捷键 / 预设）已搬到 snapask/windows.py
-# --------------------------------------------------------------------------
-try:
-    from snapask import windows as _win_mod
-
-    _win_mod.install(globals())
-    HistoryWindow = _win_mod.HistoryWindow
-    AchievementsWindow = _win_mod.AchievementsWindow
-    HotkeyWindow = _win_mod.HotkeyWindow
-    PresetWindow = _win_mod.PresetWindow
-except Exception:  # 拆包失败也不该拦住程序启动
-    log("加载 snapask.windows 失败：\n" + traceback.format_exc())

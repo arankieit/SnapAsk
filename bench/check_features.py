@@ -51,6 +51,21 @@ for name, hit in files:
     ok_all &= hit
     print(f"{name:30} {'OK ' if hit else 'MISS'}")
 
+# --- 结构检查：注入块必须位于 __main__ 守卫之前，否则脚本启动时窗口类未绑定 ---
+_src_lines = Path("ask_screen.py").read_text(encoding="utf-8").split("\n")
+try:
+    _i_block = next(i for i, l in enumerate(_src_lines)
+                    if "from snapask import windows as _win_mod" in l)
+    _i_guard = next(i for i, l in enumerate(_src_lines)
+                    if l.startswith('if __name__ == "__main__"'))
+    _order_ok = _i_block < _i_guard
+except StopIteration:
+    _order_ok = False
+print()
+print(f"注入块位于 __main__ 之前: {'OK ' if _order_ok else 'MISS'}")
+if not _order_ok:
+    ok_all = False
+
 print()
 print("==> 全部 26 项检查通过" if ok_all else "==> 有缺项")
 raise SystemExit(0 if ok_all else 1)
