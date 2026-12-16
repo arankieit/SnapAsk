@@ -5287,7 +5287,7 @@ class AskBar(tk.Toplevel):
         self.body = body
 
         thumb = tk.Canvas(body, width=S(58), height=S(58), bg=C["window"],
-                          highlightthickness=0, cursor="fleur")
+                          highlightthickness=0)
         thumb.pack(side="left", padx=(0, S(14)))
         self._drag_off = None
         self._moved = False
@@ -5303,10 +5303,6 @@ class AskBar(tk.Toplevel):
         # 整块空白区域都能拖动（有自己光标的控件除外：输入框 xterm、按钮 hand2）
         for area in (self.card, body, right, thumb):
             self._bind_drag(area)
-            try:
-                area.configure(cursor="fleur")
-            except tk.TclError:
-                pass
 
         chips = tk.Frame(right, bg=C["window"])
         chips.pack(fill="x")
@@ -5480,6 +5476,12 @@ class AskBar(tk.Toplevel):
         mask = mask.resize((side, side), Image.LANCZOS)
         base = Image.new("RGB", (side, side), C["window"])
         base.paste(th, (0, 0), mask)
+        try:
+            ImageDraw.Draw(base).rounded_rectangle(
+                (1, 1, side - 2, side - 2), radius=max(2, S(12) - 1),
+                outline=C["border"], width=max(1, S(1)))
+        except Exception:
+            pass
         return ImageTk.PhotoImage(base)
 
     def _position(self, w, h, bbox):
@@ -7186,6 +7188,12 @@ class ResultWindow(tk.Toplevel):
         mask = mask.resize((side, side), Image.LANCZOS)
         base = Image.new("RGB", (side, side), C["window"])
         base.paste(th, (0, 0), mask)
+        try:
+            ImageDraw.Draw(base).rounded_rectangle(
+                (1, 1, side - 2, side - 2), radius=max(2, radius - 1),
+                outline=C["border"], width=max(1, S(1)))
+        except Exception:
+            pass
         photo = ImageTk.PhotoImage(base)
         self._thumb_cache[key] = photo
         return photo
