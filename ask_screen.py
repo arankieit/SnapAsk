@@ -8188,7 +8188,8 @@ class App:
             elif role == "quit":
                 self.quit()
         elif kind == "capture":
-            self.begin_capture(payload == "region")
+            # payload 是角色名（region/fullscreen/attach），不是 fullscreen 开关
+            self.begin_capture(payload == "fullscreen")
         elif kind == "hotkey_fail":
             self.toast(f"快捷键 {payload} 被占用，可在 config.json 修改")
         elif kind == "hotkey_fallback":
