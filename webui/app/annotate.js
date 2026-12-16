@@ -337,35 +337,13 @@
     S.canvas.requestRenderAll();
   }
 
-  function arrowPolygon(x1, y1, x2, y2) {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const len = Math.hypot(dx, dy);
-    if (len < 2) return null;
-    const ux = dx / len;
-    const uy = dy / len;
-    const px = -uy;
-    const py = ux;
-    const shaft = 3;
-    const headLen = Math.min(14, Math.max(9, len * 0.3));
-    const headW = 11;
-    const hx = x2 - ux * headLen;
-    const hy = y2 - uy * headLen;
-    const pts = [
-      [x1 + px * shaft / 2, y1 + py * shaft / 2],
-      [hx + px * shaft / 2, hy + py * shaft / 2],
-      [hx + px * headW / 2, hy + py * headW / 2],
-      [x2, y2],
-      [hx - px * headW / 2, hy - py * headW / 2],
-      [hx - px * shaft / 2, hy - py * shaft / 2],
-      [x1 - px * shaft / 2, y1 - py * shaft / 2],
-    ];
-    return pts;
-  }
-
   function addRect(rect) {
+    const left = Math.min(rect.x1, rect.x2);
+    const top = Math.min(rect.y1, rect.y2);
+    const width = Math.abs(rect.x2 - rect.x1);
+    const height = Math.abs(rect.y2 - rect.y1);
     const obj = new fabric.Rect({
-      left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+      left, top, width, height,
       fill: 'rgba(0,0,0,0)',
       stroke: RED, strokeWidth: 2.6,
       selectable: true, evented: true,
@@ -376,12 +354,26 @@
   }
 
   function addArrow(x1, y1, x2, y2) {
-    const pts = arrowPolygon(x1, y1, x2, y2);
-    if (!pts) return;
-    const obj = new fabric.Polygon(pts, {
-      fill: RED, stroke: RED, strokeWidth: 0.4,
-      selectable: true, evented: true,
-      objectCaching: false,
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 6) return;
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    const headLen = Math.min(18, Math.max(10, len * 0.3));
+    const headW = Math.max(9, headLen * 0.62);
+    const cx = x2 - (dx / len) * (headLen / 2);
+    const cy = y2 - (dy / len) * (headLen / 2);
+    const line = new fabric.Line([x1, y1, x2, y2], {
+      stroke: RED, strokeWidth: 3, strokeLineCap: 'round',
+      selectable: false, evented: false,
+    });
+    const head = new fabric.Triangle({
+      left: cx, top: cy, width: headW, height: headLen,
+      fill: RED, originX: 'center', originY: 'center', angle: angle + 90,
+      selectable: false, evented: false,
+    });
+    const obj = new fabric.Group([line, head], {
+      selectable: true, evented: true, objectCaching: false,
     });
     S.canvas.add(obj);
     pushSnapshot();
@@ -511,7 +503,10 @@
     input.style.top = `${top}px`;
     input.value = '';
     input.hidden = false;
-    input.focus();
+    // Fabric 处理完这次 mousedown 后可能重新抢焦点，延后一拍再聚焦。
+    setTimeout(() => {
+      if (S.textOpen && !input.hidden) input.focus();
+    }, 0);
   }
 
   function closeTextInput(commit) {
@@ -545,6 +540,7 @@
       if (opt.target) return; // 点到已有标注，交给 Fabric 拖动 / 编辑
       if (S.tool === 'pen') return;
       if (S.tool === 'text') {
+        if (ev.preventDefault) ev.preventDefault();
         openTextInput(p, ev);
         return;
       }
@@ -680,10 +676,6 @@
         closeTextInput(false);
       }
     });
-    input.addEventListener('blur', () => {
-      if (S.textOpen) closeTextInput(true);
-    });
-
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !S.textOpen) {
         e.preventDefault();
@@ -718,6 +710,10 @@
       call('cancel');
       return;
     }
+    if (info.tool && Object.prototype.hasOwnProperty.call(HINTS, info.tool)) {
+      S.tool = info.tool;
+    }
+    if (info.hint) $('footHint').textContent = info.hint;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const img = new Image();
     img.onload = () => initCanvas(img);

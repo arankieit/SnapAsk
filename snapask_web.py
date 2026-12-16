@@ -16,7 +16,9 @@ import ctypes
 import hashlib
 import io
 import json
+import math
 import queue
+import re
 import sys
 import threading
 import time
@@ -64,6 +66,11 @@ U.IsWindow.argtypes = [wintypes.HWND]
 U.IsWindow.restype = wintypes.BOOL
 U.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 U.GetWindowRect.restype = wintypes.BOOL
+try:
+    U.IsZoomed.argtypes = [wintypes.HWND]
+    U.IsZoomed.restype = wintypes.BOOL
+except Exception:
+    pass
 U.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                            ctypes.c_int, ctypes.c_int, ctypes.c_uint]
 U.SetWindowPos.restype = wintypes.BOOL
@@ -300,6 +307,7 @@ class App:
         self._capture_token = 0
         self._long_hud_visible = False
         self._reload_hotkeys_needed = False
+        self._geo_timers: dict[str, threading.Timer] = {}
 
         # Hidden controller window so pywebview keeps running in the tray.
         self._master = webview.create_window(
@@ -379,6 +387,16 @@ class App:
             win.events.closed += (lambda r=ref: self._on_window_closed(r))
         except Exception:
             pass
+        try:
+            if kind == "result":
+                win.events.moved += (lambda *a: self._schedule_geo_save("result"))
+                win.events.resized += (lambda *a: self._schedule_geo_save("result"))
+                win.events.closing += (lambda *a: self._save_result_geometry())
+            elif kind in ("settings", "history", "achievements"):
+                win.events.moved += (lambda *a, k=kind: self._schedule_geo_save(k))
+                win.events.closing += (lambda *a, k=kind: self._save_win_pos(k))
+        except Exception:
+            pass
         return ref
 
     def _on_window_closed(self, ref):
@@ -424,7 +442,7 @@ class App:
                     st = self._annotate_state
                     if st is not None and st.get("ref") is ref:
                         self._annotate_state = None
-                        self._restore_askbar_after_annotate()
+                        self._finish_annotate(st)
             elif kind == "longshot":
                 st = self._longshot_state
                 if st and (st.get("hud") is ref or st.get("preview") is ref):
@@ -450,6 +468,106 @@ class App:
             ref.win.destroy()
         except Exception:
             pass
+
+    # ------------------------------------------------------------------
+    # 窗口位置 / 尺寸持久化（与旧 Tk 版共用物理像素格式）
+    # ------------------------------------------------------------------
+    def _schedule_geo_save(self, key: str):
+        try:
+            old = self._geo_timers.get(key)
+            if old is not None:
+                old.cancel()
+            if key == "result":
+                fn = self._save_result_geometry
+            else:
+                fn = lambda k=key: self._save_win_pos(k)
+            timer = threading.Timer(0.9, fn)
+            timer.daemon = True
+            self._geo_timers[key] = timer
+            timer.start()
+        except Exception:
+            pass
+
+    def _save_result_geometry(self):
+        try:
+            hwnd = _hwnd(T_RESULT)
+            if not hwnd or U.IsZoomed(hwnd):
+                return
+            rect = _rect(hwnd)
+            if not rect:
+                return
+            x1, y1, x2, y2 = rect
+            geo = f"{x2 - x1}x{y2 - y1}+{x1}+{y1}"
+            if self.cfg.get("window_geometry") != geo:
+                self.cfg["window_geometry"] = geo
+                core.save_config(self.cfg)
+        except Exception:
+            pass
+
+    def _save_win_pos(self, key: str):
+        try:
+            title = {"settings": T_SETTINGS, "history": T_HISTORY,
+                     "achievements": T_ACHV}.get(key)
+            if not title:
+                return
+            hwnd = _hwnd(title)
+            if not hwnd:
+                return
+            rect = _rect(hwnd)
+            if not rect:
+                return
+            pos = [int(rect[0]), int(rect[1])]
+            old = dict(self.cfg.get("win_pos") or {})
+            if old.get(key) != pos:
+                old[key] = pos
+                self.cfg["win_pos"] = old
+                core.save_config(self.cfg)
+        except Exception:
+            pass
+
+    def window_closing(self, ref):
+        try:
+            if ref is None:
+                return
+            if ref.kind == "result":
+                self._save_result_geometry()
+            elif ref.kind in ("settings", "history", "achievements"):
+                self._save_win_pos(ref.kind)
+        except Exception:
+            pass
+
+    def _saved_win_pos(self, key: str):
+        try:
+            pos = (self.cfg.get("win_pos") or {}).get(key)
+            if not (isinstance(pos, (list, tuple)) and len(pos) == 2):
+                return None
+            x, y = int(pos[0]), int(pos[1])
+            scale = _system_scale()
+            sw, sh = core.USER32.GetSystemMetrics(0), core.USER32.GetSystemMetrics(1)
+            if (-40 * scale <= x <= sw - 120 * scale and
+                    -40 * scale <= y <= sh - 80 * scale):
+                return (x / scale, y / scale)
+        except Exception:
+            pass
+        return None
+
+    def _saved_result_geometry(self):
+        try:
+            saved = str(self.cfg.get("window_geometry") or "")
+            m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", saved)
+            if not m:
+                return None
+            w, h, x, y = map(int, m.groups())
+            scale = _system_scale()
+            sw, sh = core.USER32.GetSystemMetrics(0), core.USER32.GetSystemMetrics(1)
+            if not (600 * scale <= w <= sw and 400 * scale <= h <= sh and
+                    -20 * scale <= x <= sw - 120 * scale and
+                    -20 * scale <= y <= sh - 120 * scale):
+                return None
+            return (w / scale, h / scale, x / scale, y / scale)
+        except Exception:
+            pass
+        return None
 
     def _center_window_async(self, ref, delay=0.25):
         def work():
@@ -1286,6 +1404,7 @@ class App:
             "can_pin": img is not None,
             "can_ocr": img is not None,
             "can_longshot": bool(bbox) and source == "capture",
+            "longshot_max": int(cfg.get("longshot_max", 8) or 8),
         }
 
     def _hide_askbar(self, clear=True):
@@ -1500,6 +1619,19 @@ class App:
         if not st or not st.get("bbox"):
             return {"error": "只有从截图打开的提问条才支持长截图"}
         bbox = st["bbox"]
+        try:
+            frames = int(frames or 0)
+        except Exception:
+            frames = 0
+        if frames:
+            if int(self.cfg.get("longshot_max", 8) or 8) != frames:
+                self.cfg["longshot_max"] = frames
+                try:
+                    core.save_config(self.cfg)
+                except Exception:
+                    pass
+        else:
+            frames = int(self.cfg.get("longshot_max", 8) or 8)
         self._hide_askbar()
         return self._start_longshot(bbox, self._capture_attach, frames=frames)
 
@@ -1510,11 +1642,19 @@ class App:
         self._close_result()
         if self._askbar_visible:
             self._hide_askbar()
+        geom = self._saved_result_geometry()
+        if geom:
+            win_w, win_h, win_x, win_y = geom
+        else:
+            win_w = float(self.cfg.get("window_width", 940) or 940)
+            win_h = float(self.cfg.get("window_height", 700) or 700)
+            win_x = win_y = None
         try:
             ref = self._create_window(
                 "result", T_RESULT, "result.html", wc.ResultApi,
-                width=int(self.cfg.get("window_width", 940) or 940),
-                height=int(self.cfg.get("window_height", 700) or 700),
+                width=int(round(win_w)), height=int(round(win_h)),
+                x=(int(round(win_x)) if win_x is not None else None),
+                y=(int(round(win_y)) if win_y is not None else None),
                 hidden=False, frameless=True, on_top=False, resizable=True,
                 min_size=(640, 440), focus=True)
         except Exception:
@@ -1525,13 +1665,15 @@ class App:
             self.result = ref
             self.result_session = wc.ResultSession(self, ref, image=image, text=text,
                                                    bbox=bbox, question=question)
-        self._center_window_async(ref)
+        if not geom:
+            self._center_window_async(ref)
         hwnd = _hwnd(T_RESULT)
         if hwnd:
             _bring_front(hwnd)
         return {"ok": True}
 
     def _close_result(self):
+        self._save_result_geometry()
         ref, sess = self.result, self.result_session
         self.result = None
         self.result_session = None
@@ -1614,6 +1756,67 @@ class App:
         if s is None:
             return {"error": "窗口已关闭"}
         return s.remove_image(index)
+
+    def result_fit_window(self, inner, want, grow_only=False):
+        """按页面内容调整结果窗高度。inner/want 都是页面 CSS 像素。"""
+        try:
+            if not self.cfg.get("auto_fit", True):
+                return {"ok": True, "changed": False}
+            inner = float(inner)
+            want = float(want)
+            if not (math.isfinite(inner) and math.isfinite(want)):
+                return {"ok": True, "changed": False}
+            hwnd = _hwnd(T_RESULT)
+            if not hwnd or not U.IsWindow(hwnd):
+                return {"ok": True, "changed": False}
+            try:
+                if U.IsZoomed(hwnd):
+                    return {"ok": True, "changed": False}
+            except Exception:
+                pass
+            scale = _system_scale()
+            rect = _rect(hwnd)
+            if not rect:
+                return {"ok": True, "changed": False}
+            x1, y1, x2, y2 = rect
+            cur_h = y2 - y1
+            cur_w = x2 - x1
+            delta = (want - inner) * scale
+            if grow_only and delta <= 0:
+                return {"ok": True, "changed": False}
+            if abs(delta) < 8 * scale:
+                return {"ok": True, "changed": False}
+            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+            wa_x, wa_y, wa_w, wa_h = core.monitor_work_area(cx, cy)
+            new_h = max(int(440 * scale), min(int(cur_h + delta), int(wa_h - 40 * scale)))
+            if grow_only and new_h <= cur_h + int(6 * scale):
+                return {"ok": True, "changed": False}
+            if not grow_only and abs(new_h - cur_h) < int(12 * scale):
+                return {"ok": True, "changed": False}
+            new_y = y1
+            if y1 + new_h > wa_y + wa_h - int(20 * scale):
+                new_y = max(wa_y + int(10 * scale), wa_y + wa_h - int(20 * scale) - new_h)
+            flags = SWP_NOZORDER | SWP_NOACTIVATE
+            U.SetWindowPos(hwnd, 0, int(x1), int(new_y), int(cur_w), int(new_h), flags)
+            return {"ok": True, "changed": True, "height": round(new_h / scale)}
+        except Exception:
+            self.log("调整结果窗口大小失败：\n" + traceback.format_exc())
+            return {"ok": False, "changed": False}
+
+    def result_quote_region(self):
+        s = self.result_session
+        if s is None:
+            return {"error": "窗口已关闭"}
+        if s.busy:
+            return {"error": "正在生成回答，稍后再引用"}
+        if not s.images:
+            return {"error": "没有可引用的原图"}
+        return self.open_annotate(source="result")
+
+    def result_close(self):
+        self._save_result_geometry()
+        self._close_result()
+        return True
 
     # ---- 导出 / 朗读 / 贴图 ----
     def _export_markdown(self, s):
@@ -1816,16 +2019,19 @@ class App:
             self._bring_front_async(T_SETTINGS, delay=0.05)
             self.push(self.settings, "__settingsGo", self._settings_page)
             return {"ok": True}
+        pos = self._saved_win_pos("settings")
         try:
             ref = self._create_window(
                 "settings", T_SETTINGS, "settings.html", wc.SettingsApi,
                 width=450, height=700, hidden=False, frameless=True, on_top=False,
-                resizable=True, min_size=(390, 480), focus=True)
+                resizable=True, min_size=(390, 480), focus=True,
+                x=(pos[0] if pos else None), y=(pos[1] if pos else None))
         except Exception:
             self.log("创建设置窗口失败：\n" + traceback.format_exc())
             return {"ok": False, "error": "创建设置窗口失败"}
         self.settings = ref
-        self._center_window_async(ref)
+        if not pos:
+            self._center_window_async(ref)
         self._bring_front_async(T_SETTINGS)
         return {"ok": True}
 
@@ -1838,16 +2044,19 @@ class App:
             self._bring_front_async(T_HISTORY, delay=0.05)
             self.push(self.history, "__uiRefresh")
             return {"ok": True}
+        pos = self._saved_win_pos("history")
         try:
             ref = self._create_window(
                 "history", T_HISTORY, "history.html", wc.HistoryApi,
                 width=960, height=620, hidden=False, frameless=True, on_top=False,
-                resizable=True, min_size=(720, 460), focus=True)
+                resizable=True, min_size=(720, 460), focus=True,
+                x=(pos[0] if pos else None), y=(pos[1] if pos else None))
         except Exception:
             self.log("创建历史窗口失败：\n" + traceback.format_exc())
             return {"ok": False, "error": "创建历史窗口失败"}
         self.history = ref
-        self._center_window_async(ref)
+        if not pos:
+            self._center_window_async(ref)
         self._bring_front_async(T_HISTORY)
         return {"ok": True}
 
@@ -1860,16 +2069,19 @@ class App:
             self._bring_front_async(T_ACHV, delay=0.05)
             self.push(self.achievements, "__uiRefresh")
             return {"ok": True}
+        pos = self._saved_win_pos("achievements")
         try:
             ref = self._create_window(
                 "achievements", T_ACHV, "achievements.html", wc.AchievementsApi,
                 width=440, height=600, hidden=False, frameless=True, on_top=False,
-                resizable=True, min_size=(380, 460), focus=True)
+                resizable=True, min_size=(380, 460), focus=True,
+                x=(pos[0] if pos else None), y=(pos[1] if pos else None))
         except Exception:
             self.log("创建成就窗口失败：\n" + traceback.format_exc())
             return {"ok": False, "error": "创建成就窗口失败"}
         self.achievements = ref
-        self._center_window_async(ref)
+        if not pos:
+            self._center_window_async(ref)
         self._bring_front_async(T_ACHV)
         return {"ok": True}
 
@@ -1877,13 +2089,28 @@ class App:
         if self.annotate is not None:
             self._bring_front_async(T_ANNOTATE, delay=0.05)
             return {"ok": True}
-        st = self._askbar_state
-        if source != "askbar":
-            return {"error": "目前只支持从提问条进入标注"}
-        if not st or st.get("image") is None:
-            return {"error": "没有可标注的图片"}
-        self._annotate_state = {"source": source, "image": st["image"], "ref": None}
-        if self._askbar_visible and self.askbar is not None:
+        hide_askbar = False
+        st = None
+        if source == "askbar":
+            st = self._askbar_state
+            if not st or st.get("image") is None:
+                return {"error": "没有可标注的图片"}
+            state = {"source": "askbar", "image": st["image"], "ref": None}
+            hide_askbar = True
+        elif source == "result":
+            sess = self.result_session
+            if sess is None:
+                return {"error": "结果窗口已关闭"}
+            if sess.busy:
+                return {"error": "正在生成回答，稍后再引用"}
+            if not sess.images:
+                return {"error": "没有可引用的原图"}
+            state = {"source": "result", "image": sess.images[0], "ref": None,
+                     "session": sess}
+        else:
+            return {"error": "不支持的标注来源"}
+        self._annotate_state = state
+        if hide_askbar and self._askbar_visible and self.askbar is not None:
             try:
                 self.askbar.win.hide()
             except Exception:
@@ -1891,13 +2118,22 @@ class App:
             self._askbar_visible = False
         scale = _system_scale()
         try:
-            ann_img = wc.image_for_model(st["image"], 1600)
+            ann_img = wc.image_for_model(state["image"], 1600)
             img_css_w = ann_img.width / scale
             img_css_h = ann_img.height / scale
-            bbox = st.get("bbox")
+            bbox = st.get("bbox") if source == "askbar" else None
             if bbox:
                 wx, wy, ww, wh = core.monitor_work_area(
                     int((bbox[0] + bbox[2]) / 2), int((bbox[1] + bbox[3]) / 2))
+            elif source == "result":
+                rh = _hwnd(T_RESULT)
+                rect = _rect(rh) if rh else None
+                if rect:
+                    wx, wy, ww, wh = core.monitor_work_area(
+                        (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
+                else:
+                    cx, cy = self._cursor_pos()
+                    wx, wy, ww, wh = core.monitor_work_area(cx, cy)
             else:
                 cx, cy = self._cursor_pos()
                 wx, wy, ww, wh = core.monitor_work_area(cx, cy)
@@ -1911,7 +2147,7 @@ class App:
         except Exception:
             self._annotate_state = None
             self.log("创建标注窗口失败：\n" + traceback.format_exc())
-            self._restore_askbar_after_annotate()
+            self._finish_annotate(state)
             return {"error": "创建标注窗口失败"}
         ref.mode = "annotate"
         self._annotate_state["ref"] = ref
@@ -1930,6 +2166,21 @@ class App:
         self._show_askbar(image=st.get("image"), text=st.get("text", ""),
                           bbox=st.get("bbox"), anchor=st.get("anchor"),
                           source=st.get("source", "capture"))
+
+    def _finish_annotate(self, state, image=None):
+        source = (state or {}).get("source")
+        if source == "result":
+            ref = self.result
+            if ref is not None:
+                try:
+                    ref.win.show()
+                except Exception:
+                    pass
+                hwnd = _hwnd(T_RESULT)
+                if hwnd:
+                    _bring_front(hwnd)
+            return
+        self._restore_askbar_after_annotate(image)
 
     def open_pin(self, image, from_askbar=False):
         if image is None:
@@ -1973,7 +2224,7 @@ class App:
                 frames = 0
             if frames <= 0:
                 frames = int(self.cfg.get("longshot_max", 8) or 8)
-            frames = max(1, min(12, frames))
+            frames = max(1, min(24, frames))
             state = {
                 "bbox": (x1, y1, x2, y2), "attach": bool(attach),
                 "frames": frames, "cancel": threading.Event(),
@@ -2186,6 +2437,10 @@ class App:
                         self.history, self.achievements, self.overlay, self.annotate):
                 if ref is not None:
                     self.push(ref, "__setScale", new_scale)
+        if "auto_fit" in changed and self.result is not None:
+            self.push(self.result, "__rsConfig", {
+                "auto_fit": bool(self.cfg.get("auto_fit", True)),
+            })
         rebind = bool(changed & hotkey_keys)
         if rebind:
             self._start_hotkeys()
@@ -2491,7 +2746,11 @@ class App:
             return {"ok": False}
         try:
             img = wc.image_for_model(st["image"], 1600)
-            return {"ok": True, "image": wc.image_data_url(img, fmt="PNG")}
+            result_source = st.get("source") == "result"
+            return {"ok": True, "image": wc.image_data_url(img, fmt="PNG"),
+                    "tool": "crop" if result_source else "rect",
+                    "hint": ("完成后附加到当前提问" if result_source
+                             else "完成后替换提问条里的截图")}
         except Exception:
             self.log("准备标注图片失败：\n" + traceback.format_exc())
             return {"ok": False}
@@ -2505,10 +2764,27 @@ class App:
         except Exception:
             self.log("读取标注结果失败：\n" + traceback.format_exc())
             return {"ok": False, "error": "标注结果无效"}
+        source = st.get("source")
+        sess = st.get("session")
+        attached = False
+        if source == "result":
+            cur = self.result_session
+            if cur is None or cur is not sess:
+                return {"ok": False, "error": "结果窗口已关闭"}
+            if cur.busy:
+                return {"ok": False, "error": "正在生成回答，稍后再引用"}
+            res = cur.attach(new_img)
+            if isinstance(res, dict) and res.get("error"):
+                return {"ok": False, "error": res["error"]}
+            attached = True
         self._annotate_state = None
         self.annotate = None
         self._close_window(ref)
-        self._restore_askbar_after_annotate(new_img)
+        if attached:
+            self.toast("已引用原图局部，回车发送")
+            self._finish_annotate(st)
+        else:
+            self._restore_askbar_after_annotate(new_img)
         return {"ok": True}
 
     def annotate_cancel(self, ref):
@@ -2517,7 +2793,7 @@ class App:
             self._annotate_state = None
             self.annotate = None
             self._close_window(ref)
-            self._restore_askbar_after_annotate()
+            self._finish_annotate(st)
         return {"ok": True}
 
     def longshot_payload(self, ref):
@@ -2715,6 +2991,7 @@ class App:
             self._close_window(ref)
         for ref in (self.result, self.settings, self.history, self.achievements,
                     self.annotate, self.longshot, self.askbar, self.overlay):
+            self.window_closing(ref)
             self._close_window(ref)
         try:
             self._master.destroy()

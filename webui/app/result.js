@@ -24,6 +24,10 @@
   const modalScrim = $('#modalScrim');
   const modalText = $('#modalText');
   const toastEl = $('#toast');
+  const findBar = $('#findBar');
+  const findInput = $('#findInput');
+  const findCount = $('#findCount');
+  const ctxMenu = $('#ctxMenu');
 
   const state = {
     doc: '',
@@ -41,6 +45,10 @@
     renderQueued: false,
     pendingConfirm: null,
     error: null,
+    autoFit: false,
+    fitTimer: null,
+    search: { open: false, query: '', hits: [], index: -1 },
+    ctxSel: '',
   };
 
   function pyApi() {
@@ -126,6 +134,8 @@
     if (state.busy) appendCaret();
     if (state.follow) content.scrollTop = content.scrollHeight;
     updateBottomButton();
+    if (state.search.open && state.search.query) applySearchHighlights(false);
+    if (state.busy) scheduleLiveFit();
   }
 
   function scheduleRender() {
@@ -150,6 +160,7 @@
     state.follow = atBottom();
     updateBottomButton();
     hideSelbar();
+    hideCtxMenu();
   }, { passive: true });
 
   // ---------------- 后端推送 ----------------
@@ -197,6 +208,7 @@
     updateBottomButton();
     state.error = null;
     hideError();
+    scheduleFinalFit();
     if (meta.stopped) {
       setStatus(meta.status || '已停止', 'err');
     } else {
@@ -214,6 +226,7 @@
     setStatus('出错', 'err');
     state.error = meta;
     showError(meta);
+    scheduleFinalFit();
   };
 
   window.__rsThumbs = (tt = []) => {
@@ -232,6 +245,16 @@
   window.__rsSpeak = (on) => {
     state.speakOn = !!on;
     $('#btnSpeak').classList.toggle('active', state.speakOn);
+  };
+
+  window.__rsConfig = (meta = {}) => {
+    if (typeof meta.auto_fit === 'boolean') {
+      state.autoFit = meta.auto_fit;
+      if (!state.autoFit && state.fitTimer) {
+        clearTimeout(state.fitTimer);
+        state.fitTimer = null;
+      }
+    }
   };
 
   window.__uiToast = showToast;
@@ -491,20 +514,32 @@
     selbar.style.top = `${Math.max(6, top)}px`;
   }
 
-  answer.addEventListener('mouseup', () => setTimeout(showSelbar, 0));
-  window.addEventListener('resize', hideSelbar);
+  answer.addEventListener('mouseup', (e) => {
+    if (e.button === 2) return;
+    setTimeout(showSelbar, 0);
+  });
+  window.addEventListener('resize', () => {
+    hideSelbar();
+    hideCtxMenu();
+  });
   document.addEventListener('mousedown', (e) => {
     if (!selbar.contains(e.target)) hideSelbar();
+    if (e.button === 2) return;
+    if (!ctxMenu.contains(e.target)) hideCtxMenu();
   });
 
-  $('#selQuote').addEventListener('click', () => {
-    if (!state.selText) return;
-    state.quote = state.selText;
-    quoteText.textContent = state.selText;
+  function setQuote(text) {
+    if (!text) return;
+    state.quote = text;
+    quoteText.textContent = text;
     quoteBar.hidden = false;
     try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
     hideSelbar();
     input.focus();
+  }
+
+  $('#selQuote').addEventListener('click', () => {
+    setQuote(state.selText);
   });
 
   $('#selCopy').addEventListener('click', async () => {
@@ -515,6 +550,240 @@
   });
 
   $('#quoteClose').addEventListener('click', clearQuote);
+
+  // ---------------- 自动适应窗口高度 ----------------
+  function desiredPageHeight() {
+    const chrome = window.innerHeight - content.clientHeight;
+    return Math.ceil(chrome + Math.max(0, content.scrollHeight));
+  }
+
+  function requestFit(growOnly) {
+    if (!state.autoFit || !state.ready) return;
+    const want = desiredPageHeight();
+    if (!Number.isFinite(want)) return;
+    if (growOnly && want <= window.innerHeight + 4) return;
+    call('fit_window', window.innerHeight, want, !!growOnly);
+  }
+
+  function scheduleLiveFit() {
+    if (!state.autoFit || state.fitTimer) return;
+    state.fitTimer = setTimeout(() => {
+      state.fitTimer = null;
+      requestFit(true);
+    }, 350);
+  }
+
+  function scheduleFinalFit() {
+    if (!state.autoFit) return;
+    if (state.fitTimer) {
+      clearTimeout(state.fitTimer);
+      state.fitTimer = null;
+    }
+    state.fitTimer = setTimeout(() => {
+      state.fitTimer = null;
+      requestFit(false);
+    }, 150);
+  }
+
+  // ---------------- 回答内查找 ----------------
+  function clearSearchHighlights() {
+    answer.querySelectorAll('mark.search-hit').forEach((mark) => {
+      const parent = mark.parentNode;
+      if (!parent) return;
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+      parent.normalize();
+    });
+    state.search.hits = [];
+    state.search.index = -1;
+  }
+
+  function updateFindCount() {
+    const q = state.search.query;
+    if (!q) {
+      findCount.textContent = '';
+    } else if (!state.search.hits.length) {
+      findCount.textContent = '无';
+    } else {
+      findCount.textContent = `${state.search.index + 1}/${state.search.hits.length}`;
+    }
+  }
+
+  function markSearchIndex(index, scroll) {
+    const hits = state.search.hits;
+    if (!hits.length) {
+      updateFindCount();
+      return;
+    }
+    const idx = ((index % hits.length) + hits.length) % hits.length;
+    hits.forEach((h) => h.classList.remove('current'));
+    state.search.index = idx;
+    const hit = hits[idx];
+    hit.classList.add('current');
+    if (scroll) {
+      state.follow = false;
+      try {
+        hit.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+      } catch (err) { /* ignore */ }
+    }
+    updateFindCount();
+  }
+
+  function applySearchHighlights(scroll) {
+    clearSearchHighlights();
+    const q = state.search.query;
+    const hits = [];
+    if (q) {
+      const rq = q.toLowerCase();
+      const walker = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          if (parent.closest('.copy-btn, .caret')) return NodeFilter.FILTER_REJECT;
+          if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      for (const node of nodes) {
+        const text = node.nodeValue;
+        const lower = text.toLowerCase();
+        let idx = lower.indexOf(rq);
+        if (idx < 0) continue;
+        let pos = 0;
+        const frag = document.createDocumentFragment();
+        while (idx >= 0) {
+          if (idx > pos) frag.appendChild(document.createTextNode(text.slice(pos, idx)));
+          const mark = document.createElement('mark');
+          mark.className = 'search-hit';
+          mark.textContent = text.slice(idx, idx + q.length);
+          frag.appendChild(mark);
+          hits.push(mark);
+          pos = idx + q.length;
+          idx = lower.indexOf(rq, pos);
+        }
+        if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
+        node.parentNode.replaceChild(frag, node);
+      }
+    }
+    state.search.hits = hits;
+    state.search.index = hits.length ? 0 : -1;
+    if (hits.length) markSearchIndex(0, !!scroll);
+    else updateFindCount();
+  }
+
+  function openSearch() {
+    state.search.open = true;
+    findBar.hidden = false;
+    findInput.focus();
+    findInput.select();
+    if (state.search.query) applySearchHighlights(true);
+    else updateFindCount();
+  }
+
+  function closeSearch() {
+    if (!state.search.open) return;
+    state.search.open = false;
+    state.search.query = '';
+    findInput.value = '';
+    findCount.textContent = '';
+    findBar.hidden = true;
+    clearSearchHighlights();
+    findInput.blur();
+  }
+
+  function stepSearch(delta) {
+    if (!state.search.hits.length) return;
+    markSearchIndex(state.search.index + delta, true);
+  }
+
+  findInput.addEventListener('input', () => {
+    state.search.query = findInput.value;
+    applySearchHighlights(true);
+  });
+  findInput.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!state.search.hits.length && findInput.value) {
+        state.search.query = findInput.value;
+        applySearchHighlights(false);
+      }
+      stepSearch(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeSearch();
+    }
+  });
+  $('#findPrev').addEventListener('click', () => stepSearch(-1));
+  $('#findNext').addEventListener('click', () => stepSearch(1));
+  $('#findClose').addEventListener('click', closeSearch);
+
+  // ---------------- 正文右键菜单 ----------------
+  function answerSelectionText() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+    const range = sel.getRangeAt(0);
+    if (!answer.contains(range.commonAncestorContainer)) return '';
+    return sel.toString().trim();
+  }
+
+  function hideCtxMenu() {
+    ctxMenu.hidden = true;
+  }
+
+  function openCtxMenu(x, y) {
+    const quoteSelBtn = ctxMenu.querySelector('[data-ctx="quoteSel"]');
+    const quoteRegionBtn = ctxMenu.querySelector('[data-ctx="quoteRegion"]');
+    if (quoteSelBtn) quoteSelBtn.disabled = !state.ctxSel;
+    if (quoteRegionBtn) quoteRegionBtn.disabled = !state.thumbs.length;
+    ctxMenu.hidden = false;
+    const w = ctxMenu.offsetWidth;
+    const h = ctxMenu.offsetHeight;
+    const left = Math.max(6, Math.min(x, window.innerWidth - w - 6));
+    const top = Math.max(6, Math.min(y, window.innerHeight - h - 6));
+    ctxMenu.style.left = `${left}px`;
+    ctxMenu.style.top = `${top}px`;
+  }
+
+  answer.addEventListener('mousedown', (e) => {
+    if (!state.ready) return;
+    if (e.button !== 2) return;
+    e.preventDefault();
+    hideSelbar();
+    state.ctxSel = answerSelectionText();
+    openCtxMenu(e.clientX, e.clientY);
+  });
+  document.addEventListener('contextmenu', (e) => {
+    if (!state.ready) return;
+    if (!answer.contains(e.target)) return;
+    e.preventDefault();
+  });
+
+  ctxMenu.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-ctx]');
+    if (!btn || btn.disabled) return;
+    const kind = btn.dataset.ctx;
+    if (kind === 'quoteSel') {
+      const text = state.ctxSel || answerSelectionText();
+      hideCtxMenu();
+      if (!text) {
+        showToast('先在回答里选中文字');
+        return;
+      }
+      setQuote(text);
+      return;
+    }
+    if (kind === 'quoteRegion') {
+      hideCtxMenu();
+      const res = await call('quote_region');
+      if (res && res.error) showToast(res.error, true);
+      return;
+    }
+    hideCtxMenu();
+    if (kind === 'copyAll') await copyAllPlain();
+    else if (kind === 'copyCode') await copyAllCode();
+  });
 
   // ---------------- 代码复制 / 工具栏 ----------------
   answer.addEventListener('click', async (e) => {
@@ -535,14 +804,57 @@
     showToast('已复制代码');
   });
 
-  $('#btnCopyAll').addEventListener('click', async () => {
+  function plainAnswer(md) {
+    const lines = [];
+    let inCode = false;
+    for (const raw of String(md || '').split(/\r?\n/)) {
+      if (raw.trim().startsWith('```')) {
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) {
+        lines.push(raw);
+        continue;
+      }
+      let line = raw;
+      if (line.startsWith('>')) line = line.replace(/^>+\s?/, '').replace(/\s+$/, '');
+      line = line.replace(/^#{1,6}\s+/, '')
+        .replace(/\*\*/g, '')
+        .replace(/`/g, '')
+        .replace(/~~/g, '');
+      lines.push(line);
+    }
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  async function copyAllPlain() {
     if (!state.doc) {
       showToast('还没有内容');
       return;
     }
-    await call('copy_text', state.doc);
-    showToast(`已复制全文 · ${state.doc.length} 字`);
-  });
+    const text = plainAnswer(state.doc);
+    await call('copy_text', text);
+    showToast(`已复制全文 · ${text.length} 字`);
+  }
+
+  async function copyAllCode() {
+    const blocks = [];
+    const re = /```[^\n]*\n([\s\S]*?)```/g;
+    let m;
+    while ((m = re.exec(state.doc)) !== null) {
+      const body = m[1].replace(/\n+$/, '');
+      if (body.trim()) blocks.push(body);
+    }
+    if (!blocks.length) {
+      showToast('回答里没有代码块');
+      return;
+    }
+    const text = blocks.join('\n\n');
+    await call('copy_text', text);
+    showToast(`已复制 ${blocks.length} 段代码 · ${text.length} 字`);
+  }
+
+  $('#btnCopyAll').addEventListener('click', () => copyAllPlain());
 
   $('#btnHistory').addEventListener('click', () => call('open_history'));
   $('#btnSettings').addEventListener('click', () => call('open_settings'));
@@ -600,6 +912,13 @@
   $('#btnMin').addEventListener('click', () => call('minimize'));
   $('#btnMax').addEventListener('click', () => call('toggle_maximize'));
   $('#btnClose').addEventListener('click', () => call('close'));
+  const titlebarEl = document.querySelector('.titlebar');
+  if (titlebarEl) {
+    titlebarEl.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      call('toggle_maximize');
+    });
+  }
   $('#btnTheme').addEventListener('click', async () => {
     const theme = await call('toggle_theme');
     if (typeof theme === 'string') window.__setTheme(theme);
@@ -611,6 +930,14 @@
     if (e.key === 'Escape') {
       if (!modalScrim.hidden) {
         closeConfirm();
+        return;
+      }
+      if (!ctxMenu.hidden) {
+        hideCtxMenu();
+        return;
+      }
+      if (state.search.open) {
+        closeSearch();
         return;
       }
       if (!exportMenu.hidden) {
@@ -632,7 +959,10 @@
       return;
     }
     const key = e.key.toLowerCase();
-    if (key === 'h') {
+    if (key === 'f') {
+      e.preventDefault();
+      openSearch();
+    } else if (key === 'h') {
       e.preventDefault();
       call('open_history');
     } else if (key === 'r') {
@@ -643,7 +973,9 @@
       $('#btnPin').click();
     } else if (key === 's' && e.shiftKey) {
       e.preventDefault();
-      $('#btnExport').click();
+      call('export_card').then((res) => {
+        if (res && res.message) showToast(res.message, !res.ok);
+      });
     } else if (key === 's') {
       e.preventDefault();
       call('export_markdown').then((res) => {
@@ -676,6 +1008,7 @@
     renderThumbs();
     if (info.doc) state.doc = info.doc;
     if (info.busy) state.busy = true;
+    if (typeof info.auto_fit === 'boolean') state.autoFit = info.auto_fit;
     updateSendButton();
     render(false);
   }

@@ -57,6 +57,34 @@
     if (h > 40) await call('resize', h);
   }
 
+  function showLongshotMenu() {
+    if (S.panelKind === 'longshot') {
+      closePanel();
+      return;
+    }
+    const wrap = make('div');
+    const head = make('div', 'panel-head');
+    const kind = make('span', 'panel-kind', '滚动长截图');
+    kind.appendChild(make('span', 'dim', '选择最多截几屏'));
+    head.appendChild(kind);
+    wrap.appendChild(head);
+    const row = make('div', 'ls-options');
+    const cur = Number((S.st && S.st.longshot_max) || 8);
+    for (const [label, frames] of [['3 屏', 3], ['6 屏', 6],
+                                    ['8 屏', 8], ['到底为止', 24]]) {
+      const btn = make('button', 'panel-btn' + (frames === cur ? ' accent' : ''), label);
+      btn.type = 'button';
+      btn.addEventListener('click', async () => {
+        closePanel();
+        const res = await call('longshot', frames);
+        if (res && res.error) toast(res.error, true);
+      });
+      row.appendChild(btn);
+    }
+    wrap.appendChild(row);
+    openPanel(wrap, 'longshot');
+  }
+
   function waitImage(img, src, timeout = 1200) {
     return new Promise((resolve) => {
       let done = false;
@@ -371,10 +399,7 @@
       const res = await call('pin');
       if (res && res.message) toast(res.message, !res.ok);
     });
-    $('btnLongshot').addEventListener('click', async () => {
-      const res = await call('longshot', 0);
-      if (res && res.error) toast(res.error, true);
-    });
+    $('btnLongshot').addEventListener('click', () => showLongshotMenu());
 
     personaSel.addEventListener('change', async () => {
       const res = await call('set_persona', personaSel.value);
@@ -393,6 +418,10 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (S.panelKind === 'longshot') {
+          closePanel();
+          return;
+        }
         call('close');
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
         const key = e.key.toLowerCase();

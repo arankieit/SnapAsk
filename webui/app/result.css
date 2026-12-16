@@ -712,3 +712,58 @@ html[data-motion="off"] *::after {
 .icon-btn.active { color: var(--accent); background: var(--accent-soft); }
 .toast.error { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); color: var(--err); }
 .thumbs .thumb { width: 38px; height: 38px; }
+
+/* 回答内查找（Ctrl+F） */
+.find-bar {
+  position: absolute; top: 98px; right: 24px; z-index: 40;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 6px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px var(--shadow-lg);
+  animation: fade-up .16s ease both;
+}
+.find-bar input {
+  width: 190px; height: 27px; padding: 0 9px;
+  border: 1px solid transparent; border-radius: 8px;
+  background: var(--panel2); color: var(--text);
+  font-size: 12px; outline: none;
+}
+.find-bar input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.find-bar input::placeholder { color: var(--dimmer); }
+.find-count {
+  min-width: 38px; text-align: center;
+  font-size: 11px; color: var(--dim); white-space: nowrap;
+}
+.find-btn { width: 26px; height: 26px; }
+.find-btn .icon { width: 14px; height: 14px; }
+.answer mark.search-hit {
+  background: #ffe08a; color: #111;
+  border-radius: 2px; padding: 0 1px;
+}
+html[data-theme="dark"] .answer mark.search-hit {
+  background: #9c7a1a; color: #fff;
+}
+.answer mark.search-hit.current { background: var(--accent); color: #fff; }
+
+/* 正文右键菜单 */
+.ctx-menu {
+  position: fixed; z-index: 70;
+  min-width: 172px; padding: 5px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 14px 40px var(--shadow-lg);
+  animation: fade-up .12s ease both;
+}
+.ctx-menu button {
+  display: block; width: 100%; text-align: left;
+  padding: 8px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text);
+  font-size: 12px; cursor: pointer;
+  transition: background-color .14s ease, opacity .14s ease;
+}
+.ctx-menu button:hover { background: var(--hover); }
+.ctx-menu button:disabled { opacity: .4; cursor: default; }
+.ctx-menu button:disabled:hover { background: transparent; }

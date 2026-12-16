@@ -184,6 +184,12 @@ class BaseApi:
 
     def close(self):
         try:
+            hook = getattr(self._app, "window_closing", None)
+            if callable(hook):
+                hook(self._ref)
+        except Exception:
+            pass
+        try:
             self._ref.win.destroy()
         except Exception:
             pass
@@ -246,6 +252,7 @@ class ResultSession:
             "doc": self.doc,
             "busy": self.busy,
             "question": self.question,
+            "auto_fit": bool(self.cfg.get("auto_fit", True)),
         }
 
     # ---- 生命周期 ----
@@ -427,7 +434,16 @@ class ResultSession:
                             break
                     if discard["v"] or self._closed:
                         continue
-                    self.app.push(self.ref, "__rsDelta", "".join(items))
+                    text = "".join(items)
+                    self.app.push(self.ref, "__rsDelta", text)
+                    if self.cfg.get("typing_sound") and text.strip():
+                        now = time.perf_counter()
+                        if now - getattr(self, "_sound_t", 0.0) > 0.06:
+                            self._sound_t = now
+                            try:
+                                core.play_click()
+                            except Exception:
+                                pass
 
             flush_thread = threading.Thread(target=flush_loop, daemon=True)
             flush_thread.start()
@@ -554,6 +570,15 @@ class ResultApi(BaseApi):
 
     def remove_image(self, index):
         return self._app.result_remove_image(index)
+
+    def fit_window(self, inner, want, grow_only=False):
+        return self._app.result_fit_window(float(inner), float(want), bool(grow_only))
+
+    def quote_region(self):
+        return self._app.result_quote_region()
+
+    def close(self):
+        return self._app.result_close()
 
     def export_markdown(self):
         return self._app.result_export_markdown()

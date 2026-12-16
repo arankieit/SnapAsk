@@ -99,6 +99,20 @@
       </span>
     </div>
 
+    <div class="find-bar" id="findBar" hidden>
+      <input id="findInput" type="text" placeholder="在回答中查找…" autocomplete="off" spellcheck="false">
+      <span class="find-count" id="findCount"></span>
+      <button class="icon-btn small find-btn" id="findPrev" type="button" title="上一个（Shift+Enter）">
+        <svg class="icon"><use href="#i-arrow-up"></use></svg>
+      </button>
+      <button class="icon-btn small find-btn" id="findNext" type="button" title="下一个（Enter）">
+        <svg class="icon"><use href="#i-down"></use></svg>
+      </button>
+      <button class="icon-btn small find-btn" id="findClose" type="button" title="关闭查找（Esc）">
+        <svg class="icon"><use href="#i-x"></use></svg>
+      </button>
+    </div>
+
     <main class="content" id="content">
       <article class="answer" id="answer"></article>
     </main>
@@ -134,6 +148,13 @@
   <div class="selbar" id="selbar" hidden>
     <button class="sel-btn" id="selQuote" type="button">引用</button>
     <button class="sel-btn" id="selCopy" type="button">复制</button>
+  </div>
+
+  <div class="ctx-menu" id="ctxMenu" hidden>
+    <button type="button" data-ctx="copyAll">复制全部回答</button>
+    <button type="button" data-ctx="copyCode">复制所有代码块</button>
+    <button type="button" data-ctx="quoteSel">引用选中文字</button>
+    <button type="button" data-ctx="quoteRegion">引用原图局部…</button>
   </div>
 
   <div class="modal-scrim" id="modalScrim" hidden>
