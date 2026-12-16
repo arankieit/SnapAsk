@@ -2521,9 +2521,29 @@ class PillButton(tk.Canvas):
                               height / 2.0 - cy - S(1))
             except tk.TclError:
                 pass
+        self._command = command
+        self._pressed = False
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
-        self.bind("<Button-1>", lambda e: command())
+        # 在“松开”时触发命令：避免点按钮把设置窗打开时鼠标还按着，
+        # 新窗口马上拖不动（要等鼠标松开/再按一次才生效）。
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _on_press(self, _e):
+        self._pressed = True
+
+    def _on_release(self, e):
+        if not getattr(self, "_pressed", False):
+            return
+        self._pressed = False
+        try:
+            inside = (0 <= e.x < self.winfo_width()
+                      and 0 <= e.y < self.winfo_height())
+        except tk.TclError:
+            inside = False
+        if inside:
+            self._command()
 
     def set_style(self, bg: str | None = None, fg: str | None = None,
                   hover: str | None = None, outline: str | None = None) -> None:
@@ -4348,32 +4368,13 @@ class SettingsWindow(tk.Toplevel):
                    padx=S(16), height=S(30), radius=S(15)).pack(side="right")
 
         self._refresh()
-        self.update_idletasks()
-        w = max(S(360), self._scroll_inner.winfo_reqwidth())
-        h = self._enable_scroll()
-        sw_, sh_ = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{(sw_ - w) // 2}+{max(0, (sh_ - h) // 2)}")
-        self.deiconify()
-        self.lift()
-        remember_position(self, self.app, "settings")
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<Return>", lambda e: self._save())
-        self.bind("<Tab>", lambda e: self._focus_next(1))
-        self.bind("<Shift-Tab>", lambda e: self._focus_next(-1))
-        self.bind("<ISO_Left_Tab>", lambda e: self._focus_next(-1))
-        self.after(30, lambda: apply_popup_chrome(self))
-        self.after(60, lambda: set_rounded_region(self, S(12)))
-
-
+        # 先把页面建好、尺寸算完、位置定好，最后只 deiconify 一次。
         self._show_page("acct")
-
         self.update_idletasks()
         w = max(S(360), self._scroll_inner.winfo_reqwidth())
         h = self._enable_scroll()
         sw_, sh_ = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{w}x{h}+{(sw_ - w) // 2}+{max(0, (sh_ - h) // 2)}")
-        self.deiconify()
-        self.lift()
         remember_position(self, self.app, "settings")
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self._save())
@@ -4382,6 +4383,9 @@ class SettingsWindow(tk.Toplevel):
         self.bind("<ISO_Left_Tab>", lambda e: self._focus_next(-1))
         self.after(30, lambda: apply_popup_chrome(self))
         self.after(60, lambda: set_rounded_region(self, S(12)))
+        self.deiconify()
+        self.lift()
+        self.focus_force()
 
     def _show_page(self, key: str) -> None:
         """切换分页：只显示选中的一页，窗口高度跟随内容。"""
@@ -4410,12 +4414,16 @@ class SettingsWindow(tk.Toplevel):
             self._scroll_canvas.configure(
                 height=h,
                 scrollregion=(0, 0, max(1, self._scroll_inner.winfo_reqwidth()), need))
-            self.geometry(f"{self.winfo_width()}x{h}+{self.winfo_x()}+{self.winfo_y()}")
-            self.update_idletasks()
-            # 高度没变就别重设区域（省一次 SetWindowRgn + 重排）
-            if abs(h - getattr(self, "_last_h", -1)) > 2:
+            mapped = bool(self.winfo_ismapped())
+            if mapped:
+                self.geometry(f"{self.winfo_width()}x{h}+{self.winfo_x()}+{self.winfo_y()}")
+                self.update_idletasks()
+                # 高度没变就别重设区域（省一次 SetWindowRgn + 重排）
+                if abs(h - getattr(self, "_last_h", -1)) > 2:
+                    self._last_h = h
+                    set_rounded_region(self, S(12))
+            else:
                 self._last_h = h
-                set_rounded_region(self, S(12))
             try:
                 shadow = getattr(self, "_shadow", None)
                 if shadow is not None:
