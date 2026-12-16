@@ -1,4 +1,7 @@
-﻿name: build
+name: build
+
+permissions:
+  contents: write
 
 on:
   push:
