@@ -6444,7 +6444,8 @@ class ResultWindow(tk.Toplevel):
                                                      fill=C["accent"], outline="")
 
         self.status_lbl = tk.Label(bar, text="正在分析", bg=C["window"], fg=C["dimmer"],
-                                   font=(FONT_UI, F(12)), anchor="w")
+                                   font=(FONT_UI, F(12)), anchor="w",
+                                   width=26)          # 固定上限，长错误不会挤掉右侧按钮
         self.status_lbl.pack(side="left", padx=(S(9), 0))
 
         stats = getattr(self.app, "stats", None)
@@ -6498,6 +6499,7 @@ class ResultWindow(tk.Toplevel):
                                   fg=C["dimmer"], font=(FONT_UI, F(11)))
         self.model_lbl.pack(side="right", padx=(S(4), S(12)))
         ToolTip(self.model_lbl, "当前模型（在设置里切换）")
+        self._status_tip = ToolTip(self.status_lbl, "")
         self._models = [m for m in (self.cfg.get("models") or []) if m] or \
             [self.client.model]
         self._menu = None
@@ -7664,6 +7666,12 @@ class ResultWindow(tk.Toplevel):
         self.app.toast("API Key 已保存，正在重试")
         self._retry()
 
+    @staticmethod
+    def _short_status(msg: str, limit: int = 26) -> str:
+        """状态栏一行放不下长错误：截断显示，完整内容看 tooltip / 正文。"""
+        text = " ".join(str(msg).split())
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
     def fail(self, msg: str) -> None:
         self.view._streaming = False
         self.busy = False
@@ -7671,7 +7679,11 @@ class ResultWindow(tk.Toplevel):
             self._stop_visual()
         except tk.TclError:
             pass
-        self.status_lbl.configure(text=msg, fg=C["err"])
+        self.status_lbl.configure(text=self._short_status(msg), fg=C["err"])
+        try:
+            self._status_tip.text = msg
+        except Exception:
+            pass
         self.status_dot.itemconfigure(self._dot_item, fill=C["err"])
         if not self.doc.strip():
             self.doc = f"> ⚠️ {msg}\n"
