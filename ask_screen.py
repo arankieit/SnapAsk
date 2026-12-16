@@ -4311,7 +4311,7 @@ class SettingsWindow(tk.Toplevel):
                  font=(FONT_UI, F(12)), anchor="w").pack(side="left")
 
     def _dark_switch(self, row, key: str) -> None:
-        sw = ToggleSwitch(row, bool(self.cfg.get(key, True)),
+        sw = ToggleSwitch(row, self.cfg.get("theme") == "dark",
                           lambda k=key: self._toggle(k))
         sw.pack(side="right")
         self.toggle_btns[key] = sw
@@ -4335,7 +4335,10 @@ class SettingsWindow(tk.Toplevel):
             pass
         for key, sw in self.toggle_btns.items():
             try:
-                sw.set(bool(self.cfg.get(key, True)))
+                if key == "dark_theme":
+                    sw.set(self.cfg.get("theme") == "dark")
+                else:
+                    sw.set(bool(self.cfg.get(key, True)))
             except Exception:
                 pass
         self._refresh_key()
@@ -4623,10 +4626,16 @@ class SettingsWindow(tk.Toplevel):
                 self.app.toast("正在生成回答，等结束再切换主题")
                 return
             self.cfg["theme"] = "dark" if val else "light"
+            try:
+                save_config(self.cfg)
+            except Exception:
+                log("保存设置失败：\n" + traceback.format_exc())
             if hasattr(self.app, "apply_theme_live"):
                 self.app.apply_theme_live(val)
             else:
                 set_theme(val)
+                self._refresh()
+            return
         else:
             self.cfg[key] = val
         try:
