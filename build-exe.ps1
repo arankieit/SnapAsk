@@ -14,9 +14,12 @@ Write-Host "开始打包（onedir 模式，启动快、不需要写临时目录�
 python -m PyInstaller --noconfirm --clean --onedir --windowed `
     --name SnapAsk `
     --icon icon.ico `
+    --add-data "icon.ico;." `
     --add-data "icon.png;." `
+    --add-data "webui;webui" `
+    --collect-all webview `
     --hidden-import PIL._tkinter_finder `
-    ask_screen.py
+    snapask_web.py
 
 if (Test-Path "dist\SnapAsk\SnapAsk.exe") {
     Write-Host ""

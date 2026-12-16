@@ -1,0 +1,152 @@
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--window);
+}
+body { user-select: none; -webkit-user-select: none; }
+.window {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--window);
+  color: var(--text);
+}
+.page-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 2px 22px 10px;
+}
+.page-title { font-size: 18px; font-weight: 700; letter-spacing: .2px; }
+.page-head .hint { font-size: 11px; color: var(--dimmer); }
+.tabs { margin: 0 22px 6px; flex: none; }
+.tabs .seg-btn { height: 30px; }
+.settings-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 22px 16px;
+}
+.page { display: none; }
+.page.active { display: block; animation: fade-up .18s ease both; }
+.section-title {
+  margin: 14px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  color: var(--dimmer);
+}
+.section-title:first-child { margin-top: 4px; }
+.row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.row-label { flex: 1; min-width: 0; }
+.label { font-size: 13px; color: var(--text); line-height: 1.4; }
+.hint { font-size: 11px; color: var(--dimmer); line-height: 1.55; margin-top: 2px; overflow-wrap: anywhere; }
+.row-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  flex: none;
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+.row-control input[type="text"],
+.row-control input[type="password"],
+.row-control select,
+.hotkey-row input,
+.preset-row input {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--text);
+  outline: none;
+  font-size: 12px;
+  min-width: 0;
+  color-scheme: light;
+}
+html[data-theme="dark"] .row-control input,
+html[data-theme="dark"] .row-control select,
+html[data-theme="dark"] .hotkey-row input,
+html[data-theme="dark"] .preset-row input { color-scheme: dark; }
+.row-control input:focus,
+.row-control select:focus,
+.hotkey-row input:focus,
+.preset-row input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--window);
+}
+#keyInput, #apiBase { width: 150px; }
+#modelSelect { width: 156px; }
+.key-controls { flex: 0 1 auto; }
+.stepper-val {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.row .switch { margin-right: 2px; }
+.hotkeys { margin-top: 2px; }
+.hotkey-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.hotkey-row .hlabel { font-size: 12.5px; color: var(--dim); flex: 1; min-width: 120px; }
+.hotkey-row input { width: 160px; }
+.inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0 13px;
+}
+.inline-actions .hint { flex: 1; margin-top: 0; }
+.presets-edit { margin: 6px 0 2px; }
+.preset-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0;
+}
+.preset-row input { flex: 1; height: 28px; }
+.foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 22px;
+  border-top: 1px solid var(--hairline);
+  background: var(--window);
+}
+.version { font-size: 11px; color: var(--dimmer); }
+#serviceHint.ok { color: var(--ok); }
+#serviceHint.warn { color: var(--err); }
+#ollamaHint.ok { color: var(--ok); }
+#ollamaHint.warn { color: var(--err); }
+@media (max-width: 420px) {
+  .page-head, .tabs, .settings-content, .foot { padding-left: 16px; padding-right: 16px; }
+  .tabs { margin-left: 16px; margin-right: 16px; }
+  .row-control { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  .row { flex-wrap: wrap; }
+  .row-control input, #keyInput, #apiBase, #modelSelect { flex: 1; width: auto; min-width: 120px; }
+  .hotkey-row { flex-wrap: wrap; }
+  .hotkey-row input { width: 100%; }
+}

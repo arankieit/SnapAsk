@@ -1,0 +1,86 @@
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--window);
+}
+body { user-select: none; -webkit-user-select: none; }
+
+/* HUD */
+.hud {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--window);
+  color: var(--text);
+}
+.hud-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent); flex: none;
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+@keyframes dot-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent); }
+  55% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+.hud-status { font-size: 12.5px; color: var(--text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hud-info { font-size: 11px; color: var(--dimmer); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hud-actions { display: flex; gap: 6px; flex: none; }
+
+/* Preview */
+.preview {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--window);
+  color: var(--text);
+}
+.tb-sub {
+  font-size: 11px; font-weight: 500; color: var(--dimmer); margin-left: 2px;
+}
+.preview-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 20px 8px;
+}
+.size-label { font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+.trim-label { font-size: 11px; color: var(--dimmer); }
+.canvas-frame {
+  flex: 1;
+  min-height: 0;
+  margin: 0 20px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--panel2);
+  overflow: hidden;
+  position: relative;
+}
+#previewCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px 14px;
+}
+.trim-controls, .main-controls { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill-btn { height: 29px; }

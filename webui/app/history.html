@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>截问 SnapAsk · 对话历史</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="history.css">
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.4l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.5l5.8-.8z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="10" height="10" rx="2.2"/><path d="M5.5 15.2A2 2 0 014.6 13.5V6.3a1.8 1.8 0 011.8-1.8h7.3a2 2 0 011.8 1"/></symbol>
+  </svg>
+
+  <div class="window">
+    <header class="titlebar">
+      <div class="brand pywebview-drag-region" title="截问 SnapAsk">
+        <img src="../assets/icon.png" alt="" draggable="false">
+        <span>截问 SnapAsk</span>
+        <span class="tb-sub">对话历史</span>
+      </div>
+      <div class="drag-fill pywebview-drag-region"></div>
+      <div class="title-actions">
+        <button class="icon-btn" id="btnClose" type="button" title="关闭（Esc）">
+          <svg class="icon"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="history-content">
+      <aside class="left">
+        <div class="search-wrap">
+          <input id="search" type="text" placeholder="搜索问题或回答…" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="list" id="list"></div>
+      </aside>
+      <div class="divider"></div>
+      <section class="detail">
+        <div class="empty" id="empty">选择左侧一条记录</div>
+        <div class="detail-body" id="detailBody" hidden>
+          <div class="question" id="detailQuestion"></div>
+          <div class="meta" id="detailMeta"></div>
+          <pre class="detail-answer" id="detailAnswer"></pre>
+          <div class="actions">
+            <button class="pill-btn accent" id="btnCopyAnswer" type="button">复制回答</button>
+            <button class="pill-btn" id="btnCopyQuestion" type="button">复制问题</button>
+            <button class="pill-btn" id="btnFav" type="button">☆ 收藏</button>
+            <button class="pill-btn ghost" id="btnDelete" type="button">删除这条</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span class="count" id="count">0 条</span>
+      <button class="pill-btn" id="btnExport" type="button">导出当前列表</button>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="common.js"></script>
+  <script src="history.js"></script>
+</body>
+</html>

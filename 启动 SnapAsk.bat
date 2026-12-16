@@ -8,4 +8,4 @@ if not defined PYW (
     pause
     exit /b 1
 )
-start "" "%PYW%" "%~dp0ask_screen.py"
+start "" "%PYW%" "%~dp0snapask_web.py"

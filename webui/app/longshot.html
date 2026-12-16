@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>截问 SnapAsk · 长截图</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="longshot.css">
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  </svg>
+
+  <!-- 长截图控制条 -->
+  <div id="hud" class="hud" hidden>
+    <div class="hud-head">
+      <span class="dot" id="hudDot"></span>
+      <span class="hud-status" id="hudStatus">长截图中…</span>
+    </div>
+    <div class="hud-row">
+      <span class="hud-info" id="hudInfo">已拼接 0 屏 · 0px</span>
+      <div class="hud-actions">
+        <button class="pill-btn" id="btnHudStop" type="button">停止</button>
+        <button class="pill-btn accent" id="btnHudDone" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 长截图预览 -->
+  <div id="preview" class="preview" hidden>
+    <header class="titlebar">
+      <div class="brand pywebview-drag-region" title="截问 SnapAsk">
+        <img src="../assets/icon.png" alt="" draggable="false">
+        <span>截问 SnapAsk</span>
+        <span class="tb-sub">长截图预览</span>
+      </div>
+      <div class="drag-fill pywebview-drag-region"></div>
+      <div class="title-actions">
+        <button class="icon-btn" id="btnPreviewClose" type="button" title="关闭（Esc）">
+          <svg class="icon"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="preview-head">
+      <span class="size-label" id="preSize">—</span>
+      <span class="trim-label" id="preTrim"></span>
+    </div>
+
+    <div class="canvas-frame" id="frame">
+      <canvas id="previewCanvas"></canvas>
+    </div>
+
+    <div class="controls">
+      <div class="trim-controls">
+        <button class="pill-btn" id="topMinus" type="button">顶部 −</button>
+        <button class="pill-btn" id="topPlus" type="button">顶部 +</button>
+        <button class="pill-btn" id="bottomMinus" type="button">底部 −</button>
+        <button class="pill-btn" id="bottomPlus" type="button">底部 +</button>
+      </div>
+      <div class="main-controls">
+        <button class="pill-btn" id="btnRetry" type="button">重截</button>
+        <button class="pill-btn accent" id="btnDone" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="common.js"></script>
+  <script src="longshot.js"></script>
+</body>
+</html>

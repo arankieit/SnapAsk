@@ -21,11 +21,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
       - name: Compile all
-        run: python -m compileall -q ask_screen.py snapask tests bench
+        run: python -m compileall -q ask_screen.py snapask_web.py snapask_web_core.py snapask tests bench
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Feature checklist
         run: python bench/check_features.py
+      - name: Web UI smoke check
+        run: |
+          python -c "import snapask_web, snapask_web_core; from pathlib import Path; assert Path('webui/app/result.html').exists(); assert Path('webui/app/settings.html').exists(); assert Path('webui/vendor/fabric.min.js').exists()"
       - name: Self-test (GUI)
         run: python ask_screen.py --selftest
         continue-on-error: true
@@ -44,7 +47,7 @@ jobs:
           pip install -r requirements.txt pyinstaller
       - name: Build exe
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name SnapAsk --icon icon.ico --add-data "icon.ico;." --add-data "icon.png;." ask_screen.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name SnapAsk --icon icon.ico --add-data "icon.ico;." --add-data "icon.png;." --add-data "webui;webui" --collect-all webview --hidden-import PIL._tkinter_finder snapask_web.py
       - uses: actions/upload-artifact@v4
         with:
           name: SnapAsk-exe

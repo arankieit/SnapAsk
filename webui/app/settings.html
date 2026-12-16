@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>截问 SnapAsk · 设置</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.6v2.4M12 19v2.4M2.6 12H5M19 12h2.4M5.4 5.4l1.7 1.7M16.9 16.9l1.7 1.7M18.6 5.4l-1.7 1.7M7.1 16.9l-1.7 1.7"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 019.8 4a8.2 8.2 0 1010.2 10.2z"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  </svg>
+
+  <div class="window">
+    <header class="titlebar">
+      <div class="brand pywebview-drag-region" title="截问 SnapAsk">
+        <img src="../assets/icon.png" alt="" draggable="false">
+        <span>截问 SnapAsk</span>
+      </div>
+      <div class="drag-fill pywebview-drag-region"></div>
+      <div class="title-actions">
+        <button class="icon-btn" id="btnClose" type="button" title="关闭（Esc）">
+          <svg class="icon"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="page-head">
+      <span class="page-title">设置</span>
+      <span class="hint">改动即时生效</span>
+    </div>
+
+    <nav class="tabs segmented" role="tablist" aria-label="设置分页">
+      <button type="button" class="seg-btn" data-page="account">账户</button>
+      <button type="button" class="seg-btn" data-page="look">外观</button>
+      <button type="button" class="seg-btn" data-page="behave">行为</button>
+      <button type="button" class="seg-btn" data-page="other">其他</button>
+    </nav>
+
+    <main class="settings-content" id="content">
+      <!-- 账户 -->
+      <section class="page" data-page="account">
+        <div class="section-title">账户</div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">DeepSeek API Key</div>
+            <div class="hint" id="keyHint">—</div>
+          </div>
+          <div class="row-control key-controls">
+            <input id="keyInput" type="password" autocomplete="off" spellcheck="false"
+                   placeholder="粘贴新的 Key…">
+            <button class="pill-btn accent" id="btnSaveKey" type="button">保存</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">模型</div>
+            <div class="hint">用于分析截图和文字</div>
+          </div>
+          <div class="row-control">
+            <select id="modelSelect" title="分析模型"></select>
+            <button class="pill-btn" id="btnModels" type="button">刷新</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">API 地址</div>
+            <div class="hint">使用自定义网关时修改；一般保持默认</div>
+          </div>
+          <div class="row-control">
+            <input id="apiBase" type="text" spellcheck="false" autocomplete="off">
+            <button class="pill-btn" id="btnSaveBase" type="button">保存</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">当前服务</div>
+            <div class="hint" id="serviceHint">—</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 外观 -->
+      <section class="page" data-page="look">
+        <div class="section-title">外观</div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">字号</div>
+            <div class="hint">所有 Web 窗口一起缩放</div>
+          </div>
+          <div class="row-control">
+            <button class="icon-btn small" id="fontMinus" type="button" title="减小字号">
+              <svg class="icon"><use href="#i-minus"></use></svg>
+            </button>
+            <span class="stepper-val" id="fontValue">100%</span>
+            <button class="icon-btn small" id="fontPlus" type="button" title="增大字号">
+              <svg class="icon"><use href="#i-plus"></use></svg>
+            </button>
+            <button class="pill-btn ghost" id="fontReset" type="button">重置</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">深色模式</div>
+            <div class="hint">所有打开的窗口立即切换</div>
+          </div>
+          <button class="switch" id="darkSwitch" type="button" role="switch" aria-checked="false" title="深色模式">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 行为 -->
+      <section class="page" data-page="behave">
+        <div class="section-title">行为</div>
+        <div id="toggleList"></div>
+      </section>
+
+      <!-- 其他 -->
+      <section class="page" data-page="other">
+        <div class="section-title">启动与系统</div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">开机自动启动</div>
+            <div class="hint">写入 HKCU Run，登录 Windows 后自动启动</div>
+          </div>
+          <button class="switch" id="startupSwitch" type="button" role="switch" aria-checked="false" title="开机自动启动">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">成就</div>
+            <div class="hint" id="achvHint">—</div>
+          </div>
+          <button class="pill-btn ghost" id="btnAchievements" type="button">查看成就 ›</button>
+        </div>
+
+        <div class="section-title">快捷键</div>
+        <div class="hotkeys" id="hotkeyRows"></div>
+        <div class="inline-actions">
+          <span class="hint" id="hotkeyHint">改动后会立即重新注册</span>
+          <button class="pill-btn accent" id="btnSaveHotkeys" type="button">保存快捷键</button>
+        </div>
+
+        <div class="section-title">本地模型</div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">Ollama</div>
+            <div class="hint" id="ollamaHint">检测中…</div>
+          </div>
+          <div class="row-control">
+            <button class="pill-btn" id="btnProbeOllama" type="button">检测</button>
+            <button class="pill-btn ghost" id="btnUseLocal" type="button">切换到本地模型</button>
+          </div>
+        </div>
+
+        <div class="section-title">预设问题</div>
+        <div class="hint">显示在提问条上的快捷按钮，最多 10 条。</div>
+        <div class="presets-edit" id="presetRows"></div>
+        <div class="inline-actions">
+          <button class="pill-btn" id="btnAddPreset" type="button">添加一条</button>
+          <button class="pill-btn accent" id="btnSavePresets" type="button">保存预设</button>
+        </div>
+
+        <div class="section-title">模板与诊断</div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">模板</div>
+            <div class="hint">导出/导入预设问题、人格、默认提问</div>
+          </div>
+          <div class="row-control">
+            <button class="pill-btn" id="btnImportTemplates" type="button">导入</button>
+            <button class="pill-btn" id="btnExportTemplates" type="button">导出</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">诊断</div>
+            <div class="hint">把日志、脱敏配置、系统信息打成 zip</div>
+          </div>
+          <button class="pill-btn" id="btnDiagnostic" type="button">导出诊断包</button>
+        </div>
+        <div class="row">
+          <div class="row-label">
+            <div class="label">配置文件与数据</div>
+            <div class="hint" id="dataDir">—</div>
+          </div>
+          <button class="pill-btn" id="btnOpenFolder" type="button">打开文件夹</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span class="version" id="versionLabel">—</span>
+      <button class="pill-btn accent" id="btnFootClose" type="button">关闭</button>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="common.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

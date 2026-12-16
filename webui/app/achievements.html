@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>截问 SnapAsk · 成就</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="achievements.css">
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.4l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.5l5.8-.8z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.3 4.2L19 7.4"/></symbol>
+  </svg>
+
+  <div class="window">
+    <header class="titlebar">
+      <div class="brand pywebview-drag-region" title="截问 SnapAsk">
+        <img src="../assets/icon.png" alt="" draggable="false">
+        <span>截问 SnapAsk</span>
+        <span class="tb-sub">成就</span>
+      </div>
+      <div class="drag-fill pywebview-drag-region"></div>
+      <div class="title-actions">
+        <button class="icon-btn" id="btnClose" type="button" title="关闭（Esc）">
+          <svg class="icon"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="ach-view">
+      <div class="ach-head">
+        <div>
+          <div class="ach-title">成就</div>
+          <div class="ach-sub" id="achSummary">—</div>
+        </div>
+        <button class="pill-btn ghost" id="btnHistory" type="button">对话历史</button>
+      </div>
+      <div class="ach-list" id="achList"></div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="common.js"></script>
+  <script src="achievements.js"></script>
+</body>
+</html>

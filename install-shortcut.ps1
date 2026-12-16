@@ -1,10 +1,10 @@
 ﻿# 创建「截问 SnapAsk」的桌面快捷方式和开始菜单快捷方式
 # 用法：右键 -> 使用 PowerShell 运行；或：powershell -ExecutionPolicy Bypass -File .\install-shortcut.ps1
-# 会使用当前目录的 ask_screen.py 和 icon.ico，自动找 pythonw.exe
+# 会使用当前目录的 snapask_web.py 和 icon.ico，自动找 pythonw.exe
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script = Join-Path $here "ask_screen.py"
+$script = Join-Path $here "snapask_web.py"
 
 $pyw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
 if (-not $pyw) {
@@ -24,7 +24,10 @@ $ws = New-Object -ComObject WScript.Shell
 $ico = Join-Path $here "icon.ico"
 
 function New-SnapAskLink($path) {
-    $sc = $ws.CreateShortcut($path)
+    # WScript.Shell 在部分代码页下不能直接保存中文文件名的快捷方式，
+    # 先保存到 ASCII 临时名再移动过去。
+    $tmp = Join-Path $env:TEMP ("snapask-link-" + [guid]::NewGuid().ToString("N") + ".lnk")
+    $sc = $ws.CreateShortcut($tmp)
     $sc.TargetPath = $pyw
     $sc.Arguments = '"' + $script + '"'
     $sc.WorkingDirectory = $here
@@ -32,6 +35,7 @@ function New-SnapAskLink($path) {
     if (Test-Path $ico) { $sc.IconLocation = $ico }
     $sc.Description = "截问 SnapAsk — 截图并问 DeepSeek"
     $sc.Save()
+    Move-Item -LiteralPath $tmp -Destination $path -Force
     Write-Host "[OK] $path" -ForegroundColor Green
 }
 

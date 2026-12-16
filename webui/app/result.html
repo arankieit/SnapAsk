@@ -3,11 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>截问 SnapAsk · Web 原型</title>
-  <link rel="stylesheet" href="style.css">
+  <title>截问 SnapAsk</title>
+  <link rel="stylesheet" href="result.css">
 </head>
 <body>
-  <!-- 图标 sprite（全部内联 SVG，不依赖外部资源） -->
   <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.6v2.4M12 19v2.4M2.6 12H5M19 12h2.4M5.4 5.4l1.7 1.7M16.9 16.9l1.7 1.7M18.6 5.4l-1.7 1.7M7.1 16.9l-1.7 1.7"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 019.8 4a8.2 8.2 0 1010.2 10.2z"/></symbol>
@@ -23,15 +22,17 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.3 4.2L19 7.4"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.4l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.5l5.8-.8z"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9.2 3.5h5.6l-.7 5.3 3.1 3.2v1.4h-4.8v6.2l-.4 1-0.4-1v-6.2H6.8V12l3.1-3.2z"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3.8v11.4M7.8 11l4.2 4.2L16.2 11"/><path d="M4.5 16.6v2.1a1.6 1.6 0 001.6 1.6h11.8a1.6 1.6 0 001.6-1.6v-2.1"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.6l9.2 16H2.8z"/><path d="M12 9v4.6M12 16.4v.4"/></symbol>
   </svg>
 
   <div class="window" id="window">
-    <!-- 标题栏：只有 .pywebview-drag-region 区域可以拖动窗口 -->
     <header class="titlebar">
-      <div class="brand pywebview-drag-region" title="截问 SnapAsk Web 原型">
-        <img src="assets/icon.png" alt="" draggable="false">
+      <div class="brand pywebview-drag-region" title="截问 SnapAsk">
+        <img src="../assets/icon.png" alt="" draggable="false">
         <span>截问 SnapAsk</span>
-        <span class="proto-badge">Web 原型</span>
       </div>
       <div class="drag-fill pywebview-drag-region"></div>
       <div class="title-actions">
@@ -45,44 +46,67 @@
         <button class="icon-btn title-btn" id="btnMax" type="button" title="最大化 / 还原">
           <svg class="icon"><use href="#i-max"></use></svg>
         </button>
-        <button class="icon-btn title-btn" id="btnClose" type="button" title="关闭">
+        <button class="icon-btn title-btn" id="btnClose" type="button" title="关闭（Esc）">
           <svg class="icon"><use href="#i-close"></use></svg>
         </button>
       </div>
     </header>
 
-    <!-- 工具条 -->
     <div class="toolbar">
       <span class="status-dot" id="statusDot" title="状态"></span>
-      <span class="status-text" id="statusText" title="正在分析">正在分析</span>
-      <button class="chip" id="btnAchv" type="button" title="成就（原型占位）">
-        <svg class="icon chip-star"><use href="#i-star"></use></svg>1/7 · 百图斩 21/100
+      <span class="status-text" id="statusText" title="准备中">准备中</span>
+      <button class="chip" id="btnAchv" type="button" title="成就">
+        <span id="achvText">★ --</span>
       </button>
       <span class="spacer"></span>
-      <span class="model" id="modelLabel">deepseek-flash</span>
-      <button class="icon-btn" id="btnHistory" type="button" title="对话历史（原型占位）">
+      <span class="model" id="modelLabel"></span>
+      <button class="icon-btn" id="btnHistory" type="button" title="对话历史（Ctrl+H）">
         <svg class="icon"><use href="#i-clock"></use></svg>
       </button>
       <button class="icon-btn" id="btnCopyAll" type="button" title="复制全文">
         <svg class="icon"><use href="#i-copy"></use></svg>
       </button>
-      <button class="icon-btn" id="btnSpeak" type="button" title="朗读回答（原型占位）">
+      <button class="icon-btn" id="btnSpeak" type="button" title="朗读回答（Ctrl+R）">
         <svg class="icon"><use href="#i-speaker"></use></svg>
       </button>
+      <button class="icon-btn" id="btnPin" type="button" title="贴图置顶（Ctrl+P）">
+        <svg class="icon"><use href="#i-pin"></use></svg>
+      </button>
+      <div class="menu-anchor">
+        <button class="icon-btn" id="btnExport" type="button" title="导出">
+          <svg class="icon"><use href="#i-export"></use></svg>
+        </button>
+        <div class="export-menu" id="exportMenu" hidden>
+          <button type="button" data-export="markdown">导出 Markdown</button>
+          <button type="button" data-export="card">导出卡片 PNG</button>
+          <button type="button" data-export="csv">导出表格 CSV</button>
+        </div>
+      </div>
       <button class="icon-btn" id="btnSettings" type="button" title="设置">
         <svg class="icon"><use href="#i-sliders"></use></svg>
       </button>
     </div>
 
-    <!-- 正文 -->
+    <div class="error-banner" id="errorBanner" hidden>
+      <svg class="icon"><use href="#i-alert"></use></svg>
+      <span id="errorText"></span>
+      <span class="banner-actions">
+        <button class="pill-btn accent" id="btnNeedKey" type="button" hidden>填写 Key</button>
+        <button class="pill-btn" id="btnRetry" type="button" hidden>重试</button>
+        <button class="icon-btn small" id="btnErrorClose" type="button" title="关闭提示">
+          <svg class="icon"><use href="#i-x"></use></svg>
+        </button>
+      </span>
+    </div>
+
     <main class="content" id="content">
-      <div class="turn-header" id="turnHeader" hidden>
-        <span class="turn-mark">▸ 追问：</span><span id="turnQuestion"></span>
-      </div>
       <article class="answer" id="answer"></article>
     </main>
 
-    <!-- 输入区 -->
+    <button class="to-bottom" id="btnBottom" type="button" title="回到最新" hidden>
+      <svg class="icon"><use href="#i-down"></use></svg>
+    </button>
+
     <footer class="composer">
       <div class="quote-bar" id="quoteBar" hidden>
         <span class="quote-icon">❝</span>
@@ -92,16 +116,12 @@
         </button>
       </div>
       <div class="composer-row">
-        <button class="add-btn" id="btnAdd" type="button" title="再加一张截图（原型占位）">
+        <button class="add-btn" id="btnAdd" type="button" title="再加一张截图（F2）">
           <svg class="icon"><use href="#i-plus"></use></svg>
         </button>
-        <div class="thumbs" id="thumbs">
-          <div class="thumb" title="当前截图">
-            <span class="thumb-lines"></span>
-          </div>
-        </div>
+        <div class="thumbs" id="thumbs"></div>
         <div class="input-wrap">
-          <input id="input" type="text" placeholder="继续追问…" autocomplete="off" spellcheck="false">
+          <input id="input" type="text" placeholder="继续追问…" autocomplete="off" spellcheck="false" disabled>
         </div>
         <button class="send-btn" id="btnSend" type="button" title="发送（Enter）">
           <svg class="icon send-icon"><use href="#i-arrow-up"></use></svg>
@@ -111,65 +131,26 @@
     </footer>
   </div>
 
-  <!-- 选中文字后的快捷操作 -->
-  <div class="selbar" id="selbar">引用</div>
+  <div class="selbar" id="selbar" hidden>
+    <button class="sel-btn" id="selQuote" type="button">引用</button>
+    <button class="sel-btn" id="selCopy" type="button">复制</button>
+  </div>
 
-  <!-- Toast -->
+  <div class="modal-scrim" id="modalScrim" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-title">检测到疑似敏感信息</div>
+      <div class="modal-text" id="modalText"></div>
+      <div class="modal-actions">
+        <button class="pill-btn" id="modalCancel" type="button">取消</button>
+        <button class="pill-btn accent" id="modalOk" type="button">仍要发送</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status"></div>
 
-  <!-- 设置抽屉（液态玻璃示例） -->
-  <div class="drawer-scrim" id="drawerScrim"></div>
-  <aside class="drawer" id="drawer" aria-label="设置">
-    <div class="drawer-head">
-      <span>设置</span>
-      <button class="icon-btn small" id="btnDrawerClose" type="button" title="关闭设置">
-        <svg class="icon"><use href="#i-x"></use></svg>
-      </button>
-    </div>
-    <div class="drawer-body">
-      <div class="drawer-section">
-        <div class="drawer-label">主题</div>
-        <div class="segmented" role="group" aria-label="主题">
-          <button type="button" class="seg-btn" id="themeLight">
-            <svg class="icon"><use href="#i-sun"></use></svg>浅色
-          </button>
-          <button type="button" class="seg-btn" id="themeDark">
-            <svg class="icon"><use href="#i-moon"></use></svg>深色
-          </button>
-        </div>
-      </div>
-      <div class="drawer-section">
-        <div class="drawer-label">字号</div>
-        <div class="stepper">
-          <button class="icon-btn small" id="fontMinus" type="button" title="减小字号">
-            <svg class="icon"><use href="#i-minus"></use></svg>
-          </button>
-          <span class="stepper-val" id="fontLabel">100%</span>
-          <button class="icon-btn small" id="fontPlus" type="button" title="增大字号">
-            <svg class="icon"><use href="#i-plus"></use></svg>
-          </button>
-        </div>
-      </div>
-      <div class="drawer-section row">
-        <div>
-          <div class="drawer-label">动效</div>
-          <div class="drawer-hint">窗口、主题、消息的过渡动画</div>
-        </div>
-        <button type="button" class="switch on" id="motionToggle" role="switch" aria-checked="true" title="开关动效">
-          <span class="switch-knob"></span>
-        </button>
-      </div>
-      <div class="drawer-note">
-        这是 Web UI 原型：<br>
-        主题 / 字号 / 动效即时生效；<br>
-        其他按钮为占位。
-      </div>
-    </div>
-    <div class="drawer-foot">截问 SnapAsk · Web 原型</div>
-  </aside>
-
-  <script src="vendor/marked.min.js"></script>
-  <script src="vendor/highlight.min.js"></script>
-  <script src="app.js"></script>
+  <script src="../vendor/marked.min.js"></script>
+  <script src="../vendor/highlight.min.js"></script>
+  <script src="result.js"></script>
 </body>
 </html>
