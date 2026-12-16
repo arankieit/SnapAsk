@@ -3467,16 +3467,37 @@ class AnnotateWindow(tk.Toplevel):
         return -1
 
     def _snapshot(self) -> None:
-        self._undo.append((self.base.copy(), list(self.shapes)))
+        try:
+            cw = int(self.canvas.cget("width"))
+            ch = int(self.canvas.cget("height"))
+        except Exception:
+            cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        # 记录底图、图形、缩放和画布尺寸：裁切会改 scale/画布/窗口，撤销时要一起回去
+        self._undo.append((self.base.copy(), list(self.shapes),
+                           self.scale, cw, ch))
         if len(self._undo) > 20:
             self._undo.pop(0)
 
     def _do_undo(self) -> None:
         if not self._undo:
             return
-        self.base, self.shapes = self._undo.pop()
+        entry = self._undo.pop()
+        if len(entry) == 2:                 # 兼容旧格式
+            self.base, self.shapes = entry
+        else:
+            self.base, self.shapes, self.scale, cw, ch = entry
+            try:
+                self.canvas.configure(width=cw, height=ch)
+            except tk.TclError:
+                pass
         self._refresh_base()
         self._redraw_shapes()
+        try:
+            self.update_idletasks()
+            w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+            self.geometry(f"{w}x{h}+{self.winfo_x()}+{self.winfo_y()}")
+        except tk.TclError:
+            pass
 
     def _redraw_shapes(self) -> None:
         self.canvas.delete("shape")
@@ -3706,7 +3727,6 @@ class AnnotateWindow(tk.Toplevel):
         by2 = max(by1 + 8, min(by2, self.base.height))
         if bx2 - bx1 < 12 or by2 - by1 < 12:
             return
-        self._snapshot()
         self.base = self.base.crop((bx1, by1, bx2, by2))
         self.shapes = []
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -3787,7 +3807,6 @@ class AnnotateWindow(tk.Toplevel):
                               reuse=getattr(self, "_prompt", None))
         if not text:
             return
-        self._snapshot()
         s = ("text", (x, y, text))
         self.shapes.append(s)
         self._draw_shape(s, "shape")
