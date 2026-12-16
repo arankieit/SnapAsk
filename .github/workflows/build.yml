@@ -23,6 +23,9 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Feature checklist
         run: python bench/check_features.py
+      - name: Self-test (GUI)
+        run: python ask_screen.py --selftest
+        continue-on-error: true
 
   build:
     needs: check

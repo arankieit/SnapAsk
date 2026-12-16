@@ -100,6 +100,8 @@ USER32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 USER32.SetClipboardData.restype = wintypes.HANDLE
 USER32.EmptyClipboard.restype = wintypes.BOOL
 USER32.CloseClipboard.restype = wintypes.BOOL
+USER32.GetClipboardData.argtypes = [wintypes.UINT]
+USER32.GetClipboardData.restype = wintypes.HANDLE
 USER32.GetDC.argtypes = [wintypes.HWND]
 USER32.GetDC.restype = ctypes.c_void_p
 USER32.ReleaseDC.argtypes = [wintypes.HWND, ctypes.c_void_p]
@@ -158,6 +160,7 @@ GMEM_MOVEABLE = 0x0002
 DEFAULTS = {
     "hotkey": "ctrl+alt+s",
     "fullscreen_hotkey": "ctrl+alt+shift+s",
+    "save_hotkey": "ctrl+alt+d",
     "quit_hotkey": "ctrl+alt+shift+q",
     "model": "deepseek-flash",
     "api_base": "https://api.deepseek.com",
@@ -185,6 +188,8 @@ DEFAULTS = {
     "typing_sound": False,
     "theme": "light",
     "clipboard_watch": True,
+    "clipboard_text_watch": True,
+    "privacy_mask": True,
     "longshot_max": 8,
     "askbar_idle_sec": 25,
     "image_max_px": 1400,
@@ -211,6 +216,7 @@ HOTKEY_FALLBACKS = {
     "fullscreen": ["ctrl+alt+shift+s", "ctrl+shift+alt+z", "ctrl+alt+f10"],
     "quit": ["ctrl+alt+shift+q", "ctrl+alt+shift+x"],
     "attach": ["ctrl+alt+a", "ctrl+shift+a", "ctrl+alt+f2"],
+    "save": ["ctrl+alt+d", "ctrl+alt+shift+d", "ctrl+alt+f3"],
 }
 
 # 取自 Harness 浅色主题 token（--dsw-alias-*）：白底、墨色文字、发丝线、品牌蓝
@@ -218,6 +224,9 @@ from snapask.theme import (           # noqa: E402  配色与缩放已拆到 sna
     C, THEME_LIGHT, THEME_DARK, S, F, set_font_scale, set_theme,
     on_theme_change,
 )
+
+from snapask.achievements import ACHIEVEMENTS, achievement_progress  # noqa: E402  成就定义
+from snapask.privacy import SENSITIVE_RULES, sensitive_hits, redact_sensitive  # noqa: E402  敏感信息
 
 import snapask.theme as theme          # noqa: E402
 
@@ -277,11 +286,48 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
+    """写配置：先留一份 .bak；新配置里 key 为空时保留磁盘上已有的 key。"""
     try:
-        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
+        old = {}
+        backup = CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak")
+        try:
+            if CONFIG_PATH.exists():
+                backup.write_bytes(CONFIG_PATH.read_bytes())
+                old = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            old = {}
+        data = cfg
+        old_key = str((old or {}).get("api_key") or "").strip() if isinstance(old, dict) else ""
+        new_key = str(cfg.get("api_key") or "").strip()
+        if old_key and not new_key:
+            data = dict(cfg)
+            data["api_key"] = old_key
+            log("config: 新配置 api_key 为空，保留磁盘上的已有 Key")
+        CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                                encoding="utf-8")
     except OSError:
         log("写入 config.json 失败")
+
+
+def desktop_dir() -> Path:
+    """真实桌面目录（兼容 OneDrive 重定向/改位置）；取不到就退回 ~/Desktop。"""
+    try:
+        buf = ctypes.create_unicode_buffer(260)
+        if SHELL32.SHGetFolderPathW(None, 0x0010, None, 0, buf) == 0 and buf.value:
+            p = Path(buf.value)
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+            return p
+    except Exception:
+        pass
+    p = Path.home() / "Desktop"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    return p
 
 
 def resolve_api_key(cfg: dict) -> str:
@@ -435,6 +481,7 @@ class TrayIcon:
 
     WM_TRAY = 0x8001
     CMD_CAPTURE, CMD_FULL, CMD_HISTORY, CMD_SETTINGS, CMD_QUIT = 1, 2, 3, 4, 5
+    CMD_THEME, CMD_STARTUP = 6, 7
 
     def __init__(self, tip: str, on_command):
         self.on_command = on_command
@@ -531,15 +578,24 @@ class TrayIcon:
         try:
             USER32.SetForegroundWindow(self.hwnd)
             menu = USER32.CreatePopupMenu()
+            is_dark = bool(getattr(self, "is_dark", False))
+            startup_on = bool(getattr(self, "startup_on", False))
             for text, cid in (("截图（Ctrl+Alt+S）", self.CMD_CAPTURE),
                               ("全屏截图", self.CMD_FULL),
                               ("", 0),
                               ("对话历史", self.CMD_HISTORY),
                               ("设置", self.CMD_SETTINGS),
                               ("", 0),
+                              ("切换到浅色主题" if is_dark else "切换到深色主题",
+                               self.CMD_THEME),
+                              ("开机启动", self.CMD_STARTUP),
+                              ("", 0),
                               ("退出", self.CMD_QUIT)):
                 if cid == 0:
                     USER32.AppendMenuW(menu, 0x800, 0, None)     # MF_SEPARATOR
+                elif cid == self.CMD_STARTUP:
+                    # MF_CHECKED = 0x8
+                    USER32.AppendMenuW(menu, 0x8 if startup_on else 0, cid, text)
                 else:
                     USER32.AppendMenuW(menu, 0, cid, text)
             pt = wintypes.POINT()
@@ -550,7 +606,8 @@ class TrayIcon:
             USER32.DestroyMenu(menu)
             mapping = {self.CMD_CAPTURE: "capture", self.CMD_FULL: "fullscreen",
                        self.CMD_HISTORY: "history", self.CMD_SETTINGS: "settings",
-                       self.CMD_QUIT: "quit"}
+                       self.CMD_QUIT: "quit", self.CMD_THEME: "theme",
+                       self.CMD_STARTUP: "startup"}
             if cmd in mapping:
                 self._emit(mapping[cmd])
         except Exception:
@@ -593,6 +650,78 @@ class HotkeyThread(threading.Thread):
     def stop(self) -> None:
         if self.tid:
             USER32.PostThreadMessageW(self.tid, WM_QUIT, 0, 0)
+
+
+def clipboard_get_text() -> str:
+    """读剪贴板里的纯文本（CF_UNICODETEXT）；没有就返回空串。"""
+    try:
+        if not USER32.OpenClipboard(None):
+            return ""
+        try:
+            handle = USER32.GetClipboardData(13)      # CF_UNICODETEXT
+            if not handle:
+                return ""
+            ptr = KERNEL32.GlobalLock(handle)
+            if not ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(ptr) or ""
+            finally:
+                KERNEL32.GlobalUnlock(handle)
+        finally:
+            USER32.CloseClipboard()
+    except Exception:
+        return ""
+
+
+def text_to_image(text: str, max_chars: int = 4000) -> "Image.Image":
+    """把复制来的纯文本排成一张白底图片，走截图提问/翻译流程。"""
+    text = (text or "").strip()[:max_chars]
+    font = None
+    for name in ("msyh.ttc", "simhei.ttf", "simsun.ttc"):
+        path = Path(r"C:\Windows\Fonts") / name
+        if path.exists():
+            try:
+                font = ImageFont.truetype(str(path), max(14, S(19)))
+                break
+            except Exception:
+                font = None
+    if font is None:
+        font = ImageFont.load_default()
+    width = S(880)
+    margin = S(24)
+    line_h = max(20, S(29))
+    blank = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    lines = []
+    for para in text.splitlines():
+        if not para.strip():
+            lines.append("")
+            continue
+        cur = ""
+        for ch in para:
+            try:
+                too_long = blank.textlength(cur + ch, font=font) > width
+            except Exception:
+                too_long = len(cur) > 80
+            if too_long and cur:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur += ch
+        if cur:
+            lines.append(cur)
+    if not lines:
+        lines = [""]
+    lines = lines[:60]
+    height = margin * 2 + line_h * len(lines)
+    img = Image.new("RGB", (width + margin * 2, height), "#ffffff")
+    draw = ImageDraw.Draw(img)
+    y = margin
+    for line in lines:
+        if line:
+            draw.text((margin, y), line, font=font, fill="#1b1f24")
+        y += line_h
+    return img
 
 
 def copy_image_to_clipboard(img: Image.Image) -> None:
@@ -4017,6 +4146,8 @@ class SettingsWindow(tk.Toplevel):
         ("typing_sound", "打字音效"),
         ("dark_theme", "深色模式（新窗口生效）"),
         ("clipboard_watch", "剪贴板接管"),
+        ("clipboard_text_watch", "剪贴板文字也接管"),
+        ("privacy_mask", "敏感信息自动打码"),
         ("history_enabled", "记录对话历史"),
     )
 
@@ -4530,7 +4661,7 @@ class SettingsWindow(tk.Toplevel):
                 f"数据目录: {DATA_DIR}",
                 f"冻结: {getattr(sys, 'frozen', False)}",
             ]
-            out = Path.home() / "Desktop" / f"SnapAsk诊断_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+            out = desktop_dir() / f"SnapAsk诊断_{time.strftime('%Y%m%d_%H%M%S')}.zip"
             with _zip.ZipFile(out, "w", _zip.ZIP_DEFLATED) as z:
                 if LOG_PATH.exists():
                     z.write(LOG_PATH, "app.log")
@@ -4584,6 +4715,10 @@ class SettingsWindow(tk.Toplevel):
         on = not startup_enabled()
         ok = set_startup(on)
         self._refresh_startup()
+        try:
+            self.app._sync_tray_state()
+        except Exception:
+            pass
         if ok:
             self.app.toast("已开启开机自启" if on else "已关闭开机自启")
         else:
@@ -6072,24 +6207,6 @@ class QuoteBar(tk.Canvas):
         self.tag_bind("qclose", "<Button-1>", lambda e: self.on_clear())
 
 
-SENSITIVE_RULES = (
-    ("API 密钥", r"\bsk-[A-Za-z0-9_\-]{16,}"),
-    ("邮箱", r"[\w.+-]+@[\w-]+\.[\w.]{2,}"),
-    ("手机号", r"\b1[3-9]\d{9}\b"),
-    ("身份证", r"\b\d{17}[\dXx]\b"),
-    ("银行卡", r"\b\d{16,19}\b"),
-)
-
-
-def sensitive_hits(text: str) -> list:
-    hits = []
-    for name, pattern in SENSITIVE_RULES:
-        m = re.search(pattern, text or "")
-        if m:
-            hits.append(name)
-    return hits
-
-
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_NAME = "SnapAsk"
 
@@ -6253,26 +6370,6 @@ def history_load(limit: int = 400) -> list:
 
 
 
-# (key, 标题, 说明, 条件, 统计字段, 目标值) —— 字段/目标同时给界面显示进度用
-# 调成长期目标：按每天 1~3 次截图，第一枚也要 1~3 个月
-ACHIEVEMENTS = (
-    ("first_capture", "初次相遇", "完成第一次截图提问",
-     lambda s: s.get("captures", 0) >= 1, "captures", 1),
-    ("capture_10", "百图斩", "累计截图 100 次",
-     lambda s: s.get("captures", 0) >= 100, "captures", 100),
-    ("capture_100", "千图斩", "累计截图 1000 次",
-     lambda s: s.get("captures", 0) >= 1000, "captures", 1000),
-    ("translate_50", "翻译官", "累计翻译 100 次",
-     lambda s: s.get("translates", 0) >= 100, "translates", 100),
-    ("export_10", "出口成章", "累计导出 50 次",
-     lambda s: s.get("exports", 0) >= 50, "exports", 50),
-    ("pin_first", "钉图高手", "累计贴图 20 次",
-     lambda s: s.get("pins", 0) >= 20, "pins", 20),
-    ("streak_7", "满月不断", "连续使用 30 天",
-     lambda s: s.get("streak", 0) >= 30, "streak", 30),
-)
-
-
 class Stats:
     """本地统计与成就，只写 stats.json，不联网。"""
 
@@ -6369,21 +6466,6 @@ class Stats:
         return newly
 
 
-def achievement_progress(data: dict):
-    """返回 (已解锁数, 总数, (下一枚标题, 当前, 目标) 或 None)。"""
-    unlocked = set(data.get("unlocked") or [])
-    total = len(ACHIEVEMENTS)
-    best = None
-    for key, title, _desc, _cond, field, target in ACHIEVEMENTS:
-        if key in unlocked:
-            continue
-        cur = int(data.get(field, 0) or 0)
-        ratio = min(cur, target) / max(1, target)
-        if best is None or ratio > best[3]:
-            best = (title, cur, target, ratio)
-    return len(unlocked), total, (best[:3] if best else None)
-
-
 def monitor_work_area(x: int, y: int) -> tuple:
     """返回指定屏幕坐标所在显示器的工作区 (x, y, w, h)。"""
     try:
@@ -6416,7 +6498,7 @@ class ResultWindow(tk.Toplevel):
     D_W, D_H = 940, 700
 
     def __init__(self, master, app, image: Image.Image, cfg: dict, client: DeepSeekClient,
-                 bbox=None, question: str | None = None):
+                 bbox=None, question: str | None = None, auto_start: bool = True):
         super().__init__(master)
         self.app = app
         self.cfg = cfg
@@ -6478,7 +6560,8 @@ class ResultWindow(tk.Toplevel):
 
         self.bind("<Configure>", self._on_configure)
         self.after(60, self._flush_loop)
-        self._start_turn(self.question, [self.image], first=True)
+        if auto_start:
+            self._start_turn(self.question, [self.image], first=True)
 
     # ---------------- 布局 ----------------
     def _build(self) -> None:
@@ -6610,6 +6693,10 @@ class ResultWindow(tk.Toplevel):
         # ---- 正文 ----
         self.view = MarkdownView(card)
         self.view.pack(fill="both", expand=True)
+        try:
+            self.view.text.bind("<Button-3>", self._show_context_menu)
+        except Exception:
+            pass
         if self._borderless:
             self.after(80, lambda: self._build_resize_grips(card))
 
@@ -6997,7 +7084,7 @@ class ResultWindow(tk.Toplevel):
             return
         try:
             ts = time.strftime("%Y%m%d_%H%M%S")
-            out = Path.home() / "Desktop" / f"截问_{ts}.md"
+            out = desktop_dir() / f"截问_{ts}.md"
             head = f"# 截问 SnapAsk · {time.strftime('%Y-%m-%d %H:%M')}\n\n"
             out.write_text(head + self.doc, encoding="utf-8")
             self.app._stats_event("exports")
@@ -7067,7 +7154,7 @@ class ResultWindow(tk.Toplevel):
             ImageDraw.Draw(mask).rounded_rectangle((0, 0, W - 1, H - 1), radius=r,
                                                    fill=255)
             canvas.paste(card, (margin, margin), mask)
-            out = Path.home() / "Desktop" / f"截问卡片_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            out = desktop_dir() / f"截问卡片_{time.strftime('%Y%m%d_%H%M%S')}.png"
             canvas.convert("RGB").save(out)
             self.app._stats_event("exports")
             self.app.toast(f"已导出卡片 {out.name}")
@@ -7375,7 +7462,7 @@ class ResultWindow(tk.Toplevel):
             return
         try:
             import csv as _csv
-            out_dir = Path.home() / "Desktop"
+            out_dir = desktop_dir()
             ts = time.strftime("%Y%m%d_%H%M%S")
             paths = []
             for i, rows in enumerate(tables, 1):
@@ -7509,6 +7596,13 @@ class ResultWindow(tk.Toplevel):
             pass
         self._animate()
 
+        if self.cfg.get("privacy_mask", True):
+            try:
+                question, redacted = redact_sensitive(question)
+                if redacted:
+                    self.app.toast("已自动打码：" + "、".join(sorted(set(redacted))))
+            except Exception:
+                log(traceback.format_exc())
         content = [{"type": "text", "text": question}]
         for im in images:
             content.append({"type": "image_url",
@@ -7807,7 +7901,7 @@ class ResultWindow(tk.Toplevel):
             return
         question = self.entry.get().strip()
         hits = sensitive_hits(" ".join([question, self.quote_text]))
-        if hits:
+        if hits and not self.cfg.get("privacy_mask", True):
             ok = messagebox.askyesno(
                 "检测到疑似敏感信息",
                 "这段内容里好像有：" + "、".join(hits) +
@@ -7869,6 +7963,51 @@ class ResultWindow(tk.Toplevel):
         self.clipboard_clear()
         self.clipboard_append(text)
         self.app.toast(f"已复制全文 · {len(text)} 字")
+
+    def copy_all_code(self) -> None:
+        blocks = [b.rstrip("\n") for b in
+                  re.findall(r"```[^\n]*\n(.*?)```", self.doc, flags=re.S)
+                  if b.strip()]
+        if not blocks:
+            self.app.toast("回答里没有代码块")
+            return
+        text = "\n\n".join(blocks)
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.app.toast(f"已复制 {len(blocks)} 段代码 · {len(text)} 字")
+
+    def _quote_original_region(self) -> None:
+        if getattr(self, "_annotator", None) is not None:
+            return
+        try:
+            self._annotator = AnnotateWindow(self, self.image, self._on_quote_ready)
+            try:
+                self._annotator._set_tool("crop")
+            except Exception:
+                pass
+        except Exception:
+            log("打开裁切引用窗口失败：\n" + traceback.format_exc())
+            self.app.toast("打开裁切窗口失败")
+
+    def _on_quote_ready(self, image) -> None:
+        self._annotator = None
+        self.attach(image)
+        self.app.toast("已引用原图局部，回车发送")
+
+    def _show_context_menu(self, event) -> None:
+        try:
+            menu = tk.Menu(self, tearoff=0, bg=C["panel"], fg=C["text"],
+                           activebackground=C["accent_soft"],
+                           activeforeground=C["accent"])
+            menu.add_command(label="复制全部回答", command=self.copy_all)
+            menu.add_command(label="复制所有代码块", command=self.copy_all_code)
+            menu.add_command(label="引用选中文字",
+                             command=lambda: self._quote_selection())
+            menu.add_command(label="引用原图局部…", command=self._quote_original_region)
+            menu.tk_popup(event.x_root, event.y_root)
+            menu.grab_release()
+        except Exception:
+            log("右键菜单失败：\n" + traceback.format_exc())
 
     def copy_selection(self) -> None:
         try:
@@ -8035,18 +8174,27 @@ class App:
 
         self._start_hotkeys()
         self._start_signals()
-        self._start_tray()
-        # 预热遮罩窗口，避免第一次截图时临时创建（省 ~200ms）
+        # 托盘稍后启动、遮罩稍后预热：先让快捷键和消息循环尽快就绪
+        self.root.after(120, self._start_tray)
         try:
             self._pool = CaptureOverlay(self.root)
             if cfg.get("overlay_prewarm", True):
-                self._pool.prewarm()      # 常驻映射，截图时不再重新上屏
+                self.root.after(400, self._prewarm_pool)
         except Exception:
             log(traceback.format_exc())
             self._pool = None
         self.root.after(30, self._poll)
 
     # ---------- 启动 ----------
+    def _prewarm_pool(self) -> None:
+        """延后预热遮罩；如果这期间已经进入截图，就不去碰正在用的遮罩。"""
+        try:
+            if (self._pool is not None and not self._closing
+                    and self.overlay is None and not self._capturing):
+                self._pool.prewarm()
+        except Exception:
+            log("遮罩预热失败：\n" + traceback.format_exc())
+
     def _tk_error(self, exc, val, tb) -> None:
         """Tk 回调里的异常默认写 stderr，pythonw 下会丢，这里落到日志。"""
         log("界面回调异常:\n" + "".join(traceback.format_exception(exc, val, tb)))
@@ -8061,6 +8209,7 @@ class App:
             ("capture", "hotkey", HOTKEY_FALLBACKS["capture"]),
             ("fullscreen", "fullscreen_hotkey", HOTKEY_FALLBACKS["fullscreen"]),
             ("attach", "attach_hotkey", HOTKEY_FALLBACKS["attach"]),
+            ("save", "save_hotkey", HOTKEY_FALLBACKS["save"]),
             ("quit", "quit_hotkey", HOTKEY_FALLBACKS["quit"]),
         ):
             wanted = str(self.cfg.get(cfg_key) or DEFAULTS[cfg_key])
@@ -8104,10 +8253,39 @@ class App:
         tip = f"{APP_NAME} · {str(self.hotkey_map.get('capture', '')).upper()} 框选"
         try:
             self._tray = TrayIcon(tip, lambda cmd: self.q.put(("tray", cmd)))
+            self._sync_tray_state()
         except Exception:
             log("托盘初始化失败：\n" + traceback.format_exc())
             self._tray = None
         self.root.after(5000, self._hk_watch)
+
+    def toggle_theme(self) -> None:
+        """托盘菜单用：切换深浅主题（回答生成中先不切，避免中断）。"""
+        win = getattr(self, "win", None)
+        try:
+            busy = bool(win is not None and alive(win) and getattr(win, "busy", False))
+        except Exception:
+            busy = False
+        if busy:
+            self.toast("正在生成回答，等结束再切换主题")
+            return
+        dark = not bool(theme.DARK)
+        self.cfg["theme"] = "dark" if dark else "light"
+        try:
+            save_config(self.cfg)
+        except Exception:
+            pass
+        self.apply_theme_live(dark)
+
+    def _sync_tray_state(self) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is None:
+            return
+        try:
+            tray.is_dark = bool(theme.DARK)
+            tray.startup_on = bool(startup_enabled())
+        except Exception:
+            pass
 
     def apply_theme_live(self, dark: bool) -> None:
         """切换主题：临时窗口直接关掉，结果窗口带着内容重建。"""
@@ -8123,6 +8301,7 @@ class App:
                 for cls, factory in (
                     (SettingsWindow, lambda: SettingsWindow(self.root, self)),
                     (AchievementsWindow, lambda: AchievementsWindow(self.root, self)),
+                    (HistoryWindow, lambda: HistoryWindow(self.root, self)),
                     (PresetWindow, lambda: PresetWindow(self.root, self)),
                     (HotkeyWindow, lambda: HotkeyWindow(self.root, self)),
                 ):
@@ -8173,21 +8352,39 @@ class App:
                 "doc": getattr(win, "doc", ""),
                 "geo": (win.winfo_x(), win.winfo_y(),
                         win.winfo_width(), win.winfo_height()),
+                # 对话状态：切主题不能丢上下文，也不能重新发一次请求
+                "messages": [dict(m) for m in (getattr(win, "messages", []) or [])],
+                "pending": list(getattr(win, "pending", []) or []),
+                "images": list(getattr(win, "images", []) or []),
+                "question": getattr(win, "question", ""),
+                "last_turn": getattr(win, "_last_turn", None),
+                "follow": getattr(win, "_follow", True),
             }
             win.close()
             if state["image"] is None:
                 return
             new = ResultWindow(self.root, self, state["image"], self.cfg,
-                               self.client, bbox=state["bbox"])
+                               self.client, bbox=state["bbox"],
+                               question=state["question"], auto_start=False)
             self.win = new
             gx, gy, gw, gh = state["geo"]
             if gw > 200 and gh > 200:
                 new.geometry(f"{gw}x{gh}+{gx}+{gy}")
+            new.messages = state["messages"]
+            new.images = state["images"] or [new.image]
+            new.pending = state["pending"]
+            new.question = state["question"]
+            new._last_turn = state["last_turn"]
+            new._follow = state["follow"]
+            new.busy = False
+            new.doc = state["doc"]
             if state["doc"]:
-                new.doc = state["doc"]
-                new.busy = False
+                new.view.use_cards = True
                 new.view.render(new.doc)
+            new._render_thumbs()
+            new._set_pending_state()
             new._stop_visual()
+            self._sync_tray_state()
             self.toast("已切换到" + ("深色" if dark else "浅色") + "主题")
         except Exception:
             log("重建结果窗口失败：\n" + traceback.format_exc())
@@ -8273,6 +8470,8 @@ class App:
                 self.begin_capture(True)
             elif role == "attach":
                 self.begin_capture(False, attach=True)
+            elif role == "save":
+                self._save_current_image()
             elif role == "quit":
                 self.quit()
         elif kind == "capture":
@@ -8302,6 +8501,14 @@ class App:
                 self._open_history_any()
             elif cmd == "settings":
                 self._open_settings_any()
+            elif cmd == "theme":
+                self.toggle_theme()
+            elif cmd == "startup":
+                on = not startup_enabled()
+                ok = set_startup(on)
+                self._sync_tray_state()
+                self.toast(("已开启开机自启" if on else "已关闭开机自启")
+                           if ok else "设置开机自启失败，详见 app.log")
             elif cmd == "quit":
                 self.quit()
         elif kind == "longshot_status":
@@ -8485,6 +8692,18 @@ class App:
                         ignored = any(o in owner for o in _CLIP_IGNORE_OWNERS)
                         if not ignored:
                             self._open_askbar_from_clip(img)
+                elif self.cfg.get("clipboard_text_watch", True):
+                    text = clipboard_get_text()
+                    if len(text.strip()) >= 6:
+                        import hashlib
+                        sig = hashlib.md5(text.encode("utf-8", "ignore")).hexdigest()
+                        if sig != getattr(self, "_clip_text_seen", ""):
+                            self._clip_text_seen = sig
+                            owner = clipboard_owner_exe()
+                            ignored = any(o in owner for o in _CLIP_IGNORE_OWNERS
+                                          + ("pythonw.exe", "python.exe", "snapask.exe"))
+                            if not ignored:
+                                self._open_askbar_from_text(text)
         except Exception:
             log("剪贴板监听失败：\n" + traceback.format_exc())
         try:
@@ -8492,7 +8711,17 @@ class App:
         except tk.TclError:
             pass
 
-    def _open_askbar_from_clip(self, img) -> None:
+    def _open_askbar_from_text(self, text: str) -> None:
+        if self.askbar is not None or self.overlay is not None:
+            return
+        try:
+            img = text_to_image(text)
+        except Exception:
+            log("剪贴板文字转图片失败：\n" + traceback.format_exc())
+            return
+        self._open_askbar_from_clip(img, source="text")
+
+    def _open_askbar_from_clip(self, img, source: str = "image") -> None:
         if self.askbar is not None or self.overlay is not None:
             return
         saved = (self.cfg.get("win_pos") or {}).get("askbar")
@@ -8530,7 +8759,8 @@ class App:
                 cfg=self.cfg,
                 anchor_center=True,
         )
-        self.toast("已从剪贴板粘贴图片")
+        self.toast("已接管剪贴板文字" if source == "text"
+                   else "已从剪贴板粘贴图片")
 
     def _start_longshot(self, bbox, attach: bool = False) -> None:
         """框选界面按 Ctrl+Shift+L：带悬浮控制条的长截图。"""
@@ -8602,6 +8832,10 @@ class App:
             return
 
         self._stats_event("captures")      # 框选成功就计数，不管要不要先弹提问条
+        try:
+            self._last_shot = crop.copy()
+        except Exception:
+            pass
         if self.cfg.get("ask_before_analyze", True):
             self.askbar = AskBar(
                 self.root, crop, bbox,
@@ -8659,6 +8893,28 @@ class App:
             self._unlock(self.stats.bump(key))
         except Exception:
             log(traceback.format_exc())
+
+    def _save_current_image(self) -> None:
+        """快捷键：把当前结果窗口的原图（或最近一次截图）存到桌面。"""
+        img = None
+        win = getattr(self, "win", None)
+        try:
+            if win is not None and alive(win):
+                img = getattr(win, "image", None)
+        except Exception:
+            img = None
+        if img is None:
+            img = getattr(self, "_last_shot", None)
+        if img is None:
+            self.toast("还没有截图可以保存")
+            return
+        try:
+            out = desktop_dir() / f"截问截图_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            img.save(out)
+            self.toast(f"已保存截图 {out.name}")
+        except Exception as exc:  # noqa: BLE001
+            log(traceback.format_exc())
+            self.toast(f"保存截图失败：{exc}")
 
     def _save_persona(self, name: str) -> None:
         if self.cfg.get("persona") != name:

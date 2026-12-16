@@ -107,9 +107,14 @@ class HistoryWindow(tk.Toplevel):
                    hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
                    padx=S(12), height=S(28), radius=S(13)).pack(side="left",
                                                                 padx=(0, S(8)))
+        self.fav_btn = PillButton(foot, "☆ 收藏", self._toggle_fav,
+                                  bg=C["panel2"], hover="#e8ebef", fg=C["dim"],
+                                  font=(FONT_UI, F(11)), padx=S(10),
+                                  height=S(28), radius=S(13))
+        self.fav_btn.pack(side="left", padx=(0, S(8)))
         PillButton(foot, "删除这条", self._delete, bg=C["panel2"],
                    hover="#e8ebef", fg=C["dim"], font=(FONT_UI, F(11)),
-                   padx=S(12), height=S(28), radius=S(13)).pack(side="left")
+                   padx=S(10), height=S(28), radius=S(13)).pack(side="left")
 
         self._fill_list()
 
@@ -123,15 +128,51 @@ class HistoryWindow(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.destroy())
         self.after(30, lambda: apply_popup_chrome(self))
 
-    def _fill_list(self) -> None:
+    def _fill_list(self, select=None) -> None:
         self.listbox.delete(0, "end")
-        for rec in self.shown:
+        self._row_records = []
+
+        def add_header(text: str) -> None:
+            self.listbox.insert("end", text)
+            self._row_records.append(None)
+            try:
+                self.listbox.itemconfigure("end", foreground=C["dimmer"])
+            except tk.TclError:
+                pass
+
+        def add_rec(rec: dict) -> None:
             ts = str(rec.get("ts") or "")[-11:]
             q = str(rec.get("question") or "").replace("\n", " ")[:34]
-            self.listbox.insert("end", f" {ts}  {q}")
-        if self.shown:
-            self.listbox.selection_set(0)
-            self._show(self.shown[0])
+            mark = "★ " if rec.get("fav") else ""
+            self.listbox.insert("end", f" {mark}{ts}  {q}")
+            self._row_records.append(rec)
+
+        favs = [r for r in self.shown if r.get("fav")]
+        rest = [r for r in self.shown if not r.get("fav")]
+        if favs:
+            add_header(" ── 收藏 ──")
+            for rec in favs:
+                add_rec(rec)
+        date = None
+        for rec in rest:
+            d = str(rec.get("ts") or "")[:10] or "未知日期"
+            if d != date:
+                add_header(f" ── {d} ──")
+                date = d
+            add_rec(rec)
+
+        target = select
+        if target is None:
+            target = self.current if self.current in self.shown else None
+        if target is None:
+            target = self.shown[0] if self.shown else None
+        if target is not None:
+            for i, rec in enumerate(self._row_records):
+                if rec is target:
+                    self.listbox.selection_set(i)
+                    self.listbox.see(i)
+                    break
+            self._show(target)
 
     def _filter(self, text: str) -> None:
         key = (text or "").strip().lower()
@@ -149,8 +190,9 @@ class HistoryWindow(tk.Toplevel):
         if not sel:
             return
         idx = sel[0]
-        if 0 <= idx < len(self.shown):
-            self._show(self.shown[idx])
+        rows = getattr(self, "_row_records", [])
+        if 0 <= idx < len(rows) and rows[idx] is not None:
+            self._show(rows[idx])
 
     def _show(self, rec: dict) -> None:
         self.current = rec
@@ -161,6 +203,12 @@ class HistoryWindow(tk.Toplevel):
         self.answer.delete("1.0", "end")
         self.answer.insert("1.0", str(rec.get("answer") or ""))
         self.answer.configure(state="disabled")
+        try:
+            self.fav_btn.itemconfigure(
+                self.fav_btn._text,
+                text="★ 已收藏" if rec.get("fav") else "☆ 收藏")
+        except Exception:
+            pass
 
     def _copy_answer(self) -> None:
         if not self.current:
@@ -184,7 +232,7 @@ class HistoryWindow(tk.Toplevel):
 
     def _export_all(self) -> None:
         try:
-            out = (Path.home() / "Desktop" /
+            out = (desktop_dir() /
                    f"截问历史_{time.strftime('%Y%m%d_%H%M%S')}.md")
             parts = ["# 截问 SnapAsk · 对话历史\n"]
             for rec in self.shown:
@@ -196,6 +244,24 @@ class HistoryWindow(tk.Toplevel):
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
             self.app.toast(f"导出失败：{exc}")
+
+    def _save_records(self) -> None:
+        try:
+            import json as _json
+            with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+                for rec in reversed(self.records):
+                    f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            log(traceback.format_exc())
+
+    def _toggle_fav(self) -> None:
+        rec = self.current
+        if not rec:
+            return
+        rec["fav"] = not bool(rec.get("fav"))
+        self._save_records()
+        self._fill_list(select=rec)
+        self.app.toast("已收藏" if rec.get("fav") else "已取消收藏")
 
     def _delete(self) -> None:
         if not self.current:
@@ -212,7 +278,7 @@ class HistoryWindow(tk.Toplevel):
         self.current = None
         self.shown = list(self.records)
         self.count_lbl.configure(text=f"　{len(self.shown)} 条")
-        self._fill_list()
+        self._fill_list(select=None)
         self.app.toast("已删除")
 
 
@@ -310,7 +376,8 @@ class HotkeyWindow(tk.Toplevel):
     """快捷键录入：点一行，按下新组合即可。"""
 
     ROLES = (("hotkey", "截图并提问"), ("fullscreen_hotkey", "全屏截图"),
-             ("attach_hotkey", "追加截图"), ("quit_hotkey", "退出程序"))
+             ("attach_hotkey", "追加截图"), ("save_hotkey", "保存当前截图"),
+             ("quit_hotkey", "退出程序"))
 
     def __init__(self, master, app):
         super().__init__(master)
