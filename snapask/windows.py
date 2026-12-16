@@ -219,16 +219,6 @@ class HistoryWindow(tk.Toplevel):
 class AchievementsWindow(tk.Toplevel):
     """成就面板：列出全部徽章、解锁状态与进度。"""
 
-    PROGRESS = {
-        "first_capture": ("captures", 1),
-        "capture_10": ("captures", 10),
-        "capture_100": ("captures", 100),
-        "translate_50": ("translates", 50),
-        "export_10": ("exports", 10),
-        "pin_first": ("pins", 1),
-        "streak_7": ("streak", 7),
-    }
-
     def __init__(self, master, app):
         super().__init__(master)
         self.app = app
@@ -260,7 +250,7 @@ class AchievementsWindow(tk.Toplevel):
 
         tk.Frame(body, bg=C["hairline"], height=1).pack(fill="x", pady=(0, S(6)))
 
-        for key, title, desc, _cond in ACHIEVEMENTS:
+        for key, title, desc, _cond, field, target in ACHIEVEMENTS:
             row = tk.Frame(body, bg=C["window"])
             row.pack(fill="x", pady=S(5))
             done = key in unlocked
@@ -277,7 +267,6 @@ class AchievementsWindow(tk.Toplevel):
             tk.Label(col, text=desc, bg=C["window"], fg=C["dimmer"],
                      font=(FONT_UI, F(11)), anchor="w").pack(fill="x")
 
-            field, target = self.PROGRESS.get(key, ("", 1))
             cur = int(data.get(field, 0) or 0)
             if done:
                 state, color = "已解锁", C["accent"]
