@@ -41,9 +41,7 @@ jobs:
           pip install -r requirements.txt pyinstaller
       - name: Build exe
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed ^
-            --name SnapAsk --icon icon.ico ^
-            --add-data "icon.ico;." --add-data "icon.png;." ask_screen.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name SnapAsk --icon icon.ico --add-data "icon.ico;." --add-data "icon.png;." ask_screen.py
       - uses: actions/upload-artifact@v4
         with:
           name: SnapAsk-exe
