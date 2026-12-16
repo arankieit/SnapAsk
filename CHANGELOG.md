@@ -31,7 +31,6 @@
 - 审计脚本（bench/audit_*.py）改为只操作临时副本，不再覆盖用户的 config.json / history.jsonl
 
 
-- 新增「毛玻璃背景」开关（默认关）：深色主题走 Windows 亚克力（SetWindowCompositionAttribute），窗口 alpha 0.90；浅色主题退化为半透明
 - 修复：深色主题下代码块文字是深色（#1b1f24）导致看不清，改用主题文字色
 
 
