@@ -305,6 +305,18 @@ class AchievementsWindow(tk.Toplevel):
         self.after(60, lambda: set_rounded_region(self, S(12)))
 
 
+    def refresh(self) -> None:
+        """数据变了就按当前统计重建这个窗口（位置由 remember_position 保留）。"""
+        try:
+            master, app = self.master, self.app
+            self.destroy()
+        except Exception:
+            return
+        try:
+            AchievementsWindow(master, app)
+        except Exception:
+            pass
+
 class HotkeyWindow(tk.Toplevel):
     """快捷键录入：点一行，按下新组合即可。"""
 

@@ -4146,11 +4146,12 @@ class SettingsWindow(tk.Toplevel):
                        if getattr(app, "stats", None) else [])
         row = self._row(self.pages['other'])
         self._label(row, "成就")
-        PillButton(row, f"{unlocked} / {len(ACHIEVEMENTS)}  ›",
+        self.achv_btn = PillButton(row, f"{unlocked} / {len(ACHIEVEMENTS)}  ›",
                    lambda: AchievementsWindow(self, self.app),
                    bg=C["panel2"], hover=C["hover"], fg=C["accent"],
                    font=(FONT_UI, F(11)), padx=S(12), height=S(28),
-                   radius=S(14), min_width=S(90)).pack(side="right")
+                   radius=S(14), min_width=S(90))
+        self.achv_btn.pack(side="right")
 
         row = self._row(self.pages['other'])
         self._label(row, "快捷键")
@@ -4559,6 +4560,15 @@ class SettingsWindow(tk.Toplevel):
         except tk.TclError:
             pass
         return "break"
+
+    def _refresh_achievements(self) -> None:
+        try:
+            stats = getattr(self.app, "stats", None)
+            n = len((stats.data.get("unlocked") or []) if stats else [])
+            self.achv_btn.itemconfigure(self.achv_btn._text,
+                                        text=f"{n} / {len(ACHIEVEMENTS)}  ›")
+        except Exception:
+            pass
 
     def _refresh_preset(self) -> None:
         try:
@@ -6270,26 +6280,55 @@ class Stats:
     def _touch_day(self) -> None:
         today = time.strftime("%Y-%m-%d")
         days = self.data.setdefault("days", [])
-        if today in days:
-            self.save()
-            return
-        days.append(today)
-        days.sort()
-        streak, best = 0, 0
-        prev = None
+        if today not in days:
+            days.append(today)
+            days.sort()
+        self.data["streak"] = self._current_streak(days)
+        self.data["best_streak"] = max(self._current_streak(days),
+                                       self._best_streak(days))
+        self.save()
+
+    @staticmethod
+    def _day_set(days) -> set:
+        out = set()
         for d in days:
+            try:
+                out.add(time.strftime("%Y-%m-%d", time.strptime(str(d), "%Y-%m-%d")))
+            except Exception:
+                continue
+        return out
+
+    @staticmethod
+    def _current_streak(days) -> int:
+        """从今天往回数，连续有使用记录的天数（今天没有记录则为 0）。"""
+        have = Stats._day_set(days)
+        if not have:
+            return 0
+        cur = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
+        streak = 0
+        while time.strftime("%Y-%m-%d", time.localtime(cur)) in have:
+            streak += 1
+            cur -= 86400
+        return streak
+
+    @staticmethod
+    def _best_streak(days) -> int:
+        """历史最长连续天数。"""
+        have = sorted(Stats._day_set(days))
+        best = run = 0
+        prev = None
+        for d in have:
             try:
                 cur = time.mktime(time.strptime(d, "%Y-%m-%d"))
             except Exception:
                 continue
-            if prev is not None and cur - prev <= 86400 * 1.5:
-                streak += 1
+            if prev is not None and abs(cur - prev) <= 86400 * 1.5:
+                run += 1
             else:
-                streak = 1
-            best = max(best, streak)
+                run = 1
+            best = max(best, run)
             prev = cur
-        self.data["streak"] = best
-        self.save()
+        return best
 
     def bump(self, key: str) -> list:
         self.data[key] = int(self.data.get(key, 0)) + 1
@@ -6450,8 +6489,9 @@ class ResultWindow(tk.Toplevel):
 
         stats = getattr(self.app, "stats", None)
         unlocked = len((stats.data.get("unlocked") or []) if stats else [])
+        self._achv_text = f"★ {unlocked}/{len(ACHIEVEMENTS)}"
         self.btn_achv = PillButton(
-            bar, f"★ {unlocked}/{len(ACHIEVEMENTS)}", self._open_achievements,
+            bar, self._achv_text, self._open_achievements,
             bg=C["window"], hover=C["panel2"], fg=C["accent"],
             font=(FONT_UI, F(11)), padx=S(10), height=S(24), radius=S(12))
         self.btn_achv.pack(side="left", padx=(S(12), 0))
@@ -7323,6 +7363,13 @@ class ResultWindow(tk.Toplevel):
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
             self.app.toast(f"导出表格失败：{exc}")
+
+    def _refresh_achv_chip(self, unlocked: int, total: int) -> None:
+        try:
+            self._achv_text = f"★ {unlocked}/{total}"
+            self.btn_achv.itemconfigure(self.btn_achv._text, text=self._achv_text)
+        except Exception:
+            pass
 
     def _refresh_bottom_btn(self) -> None:
         try:
@@ -8547,6 +8594,24 @@ class App:
     def _unlock(self, items) -> None:
         for msg in items or []:
             self.toast(msg, 3600)
+        if items:
+            self._refresh_achievement_ui()
+
+    def _refresh_achievement_ui(self) -> None:
+        """解锁后刷新已打开的界面上的成就数字。"""
+        try:
+            stats = getattr(self, "stats", None)
+            n = len((stats.data.get("unlocked") or []) if stats else [])
+            total = len(ACHIEVEMENTS)
+            if getattr(self, "win", None) is not None and alive(self.win):
+                self.win._refresh_achv_chip(n, total)
+            for w in list(self.root.winfo_children()):
+                if isinstance(w, SettingsWindow):
+                    w._refresh_achievements()
+                elif isinstance(w, AchievementsWindow):
+                    w.refresh()
+        except Exception:
+            log("刷新成就界面失败：\n" + traceback.format_exc())
 
     def _stats_event(self, key: str) -> None:
         try:
