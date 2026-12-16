@@ -52,7 +52,7 @@ from tkinter import ttk
 # --------------------------------------------------------------------------
 
 APP_NAME = "截问 SnapAsk"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 if getattr(sys, "frozen", False):
     # 打包成 exe：数据写在 exe 旁边，资源从解包目录读
     BASE_DIR = Path(sys.executable).resolve().parent
@@ -8338,132 +8338,156 @@ class App:
             pass
 
     def apply_theme_live(self, dark: bool) -> None:
-        """切换主题：临时窗口直接关掉，结果窗口带着内容重建。"""
+        """切换主题：结果窗口带着内容重建；设置/历史等临时窗口也全部重建。"""
         try:
             set_theme(dark)
         except Exception:
             log("切换主题失败：\n" + traceback.format_exc())
             return
 
-        reopen = []
-        for w in list(self.root.winfo_children()):
+        def _descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from _descendants(child)
+
+        # 设置/历史/成就等窗口不一定挂在 root 下：从结果窗的齿轮打开时
+        # 它们挂在 ResultWindow 下面，结果窗销毁时会一起消失，所以先全部找出来。
+        kinds = (SettingsWindow, AchievementsWindow, HistoryWindow,
+                 PresetWindow, HotkeyWindow, LongShotPreview)
+        wanted = []
+        for w in list(_descendants(self.root)):
             try:
-                for cls, factory in (
-                    (SettingsWindow, lambda: SettingsWindow(self.root, self)),
-                    (AchievementsWindow, lambda: AchievementsWindow(self.root, self)),
-                    (HistoryWindow, lambda: HistoryWindow(self.root, self)),
-                    (PresetWindow, lambda: PresetWindow(self.root, self)),
-                    (HotkeyWindow, lambda: HotkeyWindow(self.root, self)),
-                ):
-                    if isinstance(w, cls):
-                        reopen.append(factory)
-                        break
+                if any(isinstance(w, cls) for cls in kinds):
+                    wanted.append(w)
             except Exception:
                 continue
         settings_pos = None
-        for w in list(self.root.winfo_children()):
-            try:
-                if isinstance(w, SettingsWindow):
+        settings_page = "acct"
+        for w in wanted:
+            if isinstance(w, SettingsWindow):
+                try:
                     settings_pos = (w.winfo_x(), w.winfo_y())
-            except Exception:
-                pass
-        for cls_name in ("SettingsWindow", "AchievementsWindow", "HistoryWindow",
-                         "PresetWindow", "HotkeyWindow", "LongShotPreview"):
-            cls = globals().get(cls_name)
-            if cls is None:
-                continue
+                except Exception:
+                    pass
+                settings_page = getattr(w, "_current_page", "acct") or "acct"
+                break
+        for w in wanted:
             try:
-                for w in list(self.root.winfo_children()):
-                    if isinstance(w, cls):
-                        w.destroy()
-            except Exception:
-                continue
-        for make in reopen:
-            try:
-                make()             # 新主题重建；位置由 remember_position 恢复
-            except Exception:
-                log("重建窗口失败：\n" + traceback.format_exc())
-        if settings_pos is not None:
-            try:
-                self.root.update_idletasks()
-                for w in list(self.root.winfo_children()):
-                    if isinstance(w, SettingsWindow):
-                        w.geometry(f"+{settings_pos[0]}+{settings_pos[1]}")
+                w.destroy()
             except Exception:
                 pass
 
         win = getattr(self, "win", None)
-        if win is None or not alive(win):
-            return
-        try:
-            state = {
-                "image": getattr(win, "image", None),
-                "bbox": getattr(win, "bbox", None),
-                "doc": getattr(win, "doc", ""),
-                "geo": (win.winfo_x(), win.winfo_y(),
-                        win.winfo_width(), win.winfo_height()),
-                # 对话状态：切主题不能丢上下文，也不能重新发一次请求
-                "messages": [dict(m) for m in (getattr(win, "messages", []) or [])],
-                "pending": list(getattr(win, "pending", []) or []),
-                "images": list(getattr(win, "images", []) or []),
-                "question": getattr(win, "question", ""),
-                "last_turn": getattr(win, "_last_turn", None),
-                "follow": getattr(win, "_follow", True),
-                "status_text": win.status_lbl.cget("text"),
-                "status_fg": win.status_lbl.cget("fg"),
-                "dot_color": win.status_dot.itemcget(win._dot_item, "fill"),
-                "status_tip": getattr(getattr(win, "_status_tip", None), "text", ""),
-                "retry_shown": bool(getattr(win, "_retry_btn", None)
-                                    and win._retry_btn.winfo_manager()),
-                "key_shown": bool(getattr(win, "_key_btn", None)
-                                  and win._key_btn.winfo_manager()),
-            }
-            win.close()
-            if state["image"] is None:
-                return
-            new = ResultWindow(self.root, self, state["image"], self.cfg,
-                               self.client, bbox=state["bbox"],
-                               question=state["question"], auto_start=False)
-            self.win = new
-            gx, gy, gw, gh = state["geo"]
-            if gw > 200 and gh > 200:
-                new.geometry(f"{gw}x{gh}+{gx}+{gy}")
-            new.messages = state["messages"]
-            new.images = state["images"] or [new.image]
-            new.pending = state["pending"]
-            new.question = state["question"]
-            new._last_turn = state["last_turn"]
-            new._follow = state["follow"]
-            new.busy = False
-            new.doc = state["doc"]
-            if state["doc"]:
-                new.view.use_cards = True
-                new.view.render(new.doc)
-            new._render_thumbs()
-            new._set_pending_state()
-            new._stop_visual()
-            # 重建后默认文案是"正在分析"，这里还原真实状态，别再假装在分析
+        if win is not None and alive(win):
             try:
-                new.status_lbl.configure(text=state["status_text"],
-                                         fg=state["status_fg"])
-                new.status_dot.itemconfigure(new._dot_item, fill=state["dot_color"])
-                if state["status_tip"]:
-                    new._status_tip.text = state["status_tip"]
+                state = {
+                    "image": getattr(win, "image", None),
+                    "bbox": getattr(win, "bbox", None),
+                    "doc": getattr(win, "doc", ""),
+                    "geo": (win.winfo_x(), win.winfo_y(),
+                            win.winfo_width(), win.winfo_height()),
+                    # 对话状态：切主题不能丢上下文，也不能重新发一次请求
+                    "messages": [dict(m) for m in (getattr(win, "messages", []) or [])],
+                    "pending": list(getattr(win, "pending", []) or []),
+                    "images": list(getattr(win, "images", []) or []),
+                    "question": getattr(win, "question", ""),
+                    "last_turn": getattr(win, "_last_turn", None),
+                    "follow": getattr(win, "_follow", True),
+                    "status_text": win.status_lbl.cget("text"),
+                    "status_fg": win.status_lbl.cget("fg"),
+                    "dot_color": win.status_dot.itemcget(win._dot_item, "fill"),
+                    "status_tip": getattr(getattr(win, "_status_tip", None), "text", ""),
+                    "retry_shown": bool(getattr(win, "_retry_btn", None)
+                                        and win._retry_btn.winfo_manager()),
+                    "key_shown": bool(getattr(win, "_key_btn", None)
+                                      and win._key_btn.winfo_manager()),
+                }
+                win.close()
+                new = None
+                if state["image"] is not None:
+                    new = ResultWindow(self.root, self, state["image"], self.cfg,
+                                       self.client, bbox=state["bbox"],
+                                       question=state["question"], auto_start=False)
+                    self.win = new
+                    gx, gy, gw, gh = state["geo"]
+                    if gw > 200 and gh > 200:
+                        new.geometry(f"{gw}x{gh}+{gx}+{gy}")
+                    new.messages = state["messages"]
+                    new.images = state["images"] or [new.image]
+                    new.pending = state["pending"]
+                    new.question = state["question"]
+                    new._last_turn = state["last_turn"]
+                    new._follow = state["follow"]
+                    new.busy = False
+                    new.doc = state["doc"]
+                    if state["doc"]:
+                        new.view.use_cards = True
+                        new.view.render(new.doc)
+                    new._render_thumbs()
+                    new._set_pending_state()
+                    new._stop_visual()
+                    # 重建后默认文案是"正在分析"，这里还原真实状态，别再假装在分析
+                    try:
+                        new.status_lbl.configure(text=state["status_text"],
+                                                 fg=state["status_fg"])
+                        new.status_dot.itemconfigure(new._dot_item,
+                                                     fill=state["dot_color"])
+                        if state["status_tip"]:
+                            new._status_tip.text = state["status_tip"]
+                    except Exception:
+                        log(traceback.format_exc())
+                    try:
+                        if state["key_shown"]:
+                            new._key_btn.place(relx=1.0, x=-S(96), y=S(52),
+                                               anchor="ne")
+                            new._key_btn.lift()
+                        elif state["retry_shown"]:
+                            new._retry_btn.place(relx=1.0, x=-S(96), y=S(52),
+                                                 anchor="ne")
+                            new._retry_btn.lift()
+                    except Exception:
+                        pass
             except Exception:
-                log(traceback.format_exc())
+                log("重建结果窗口失败：\n" + traceback.format_exc())
+
+        # 重建临时窗口（放在结果窗之后，保证它们显示在最前面）
+        rebuilt = []
+        for w in wanted:
+            if isinstance(w, LongShotPreview):
+                continue                      # 预览窗直接关掉，和以前一样
             try:
-                if state["key_shown"]:
-                    new._key_btn.place(relx=1.0, x=-S(96), y=S(52), anchor="ne")
-                    new._key_btn.lift()
-                elif state["retry_shown"]:
-                    new._retry_btn.place(relx=1.0, x=-S(96), y=S(52), anchor="ne")
-                    new._retry_btn.lift()
+                if isinstance(w, SettingsWindow):
+                    nw = SettingsWindow(self.root, self)
+                    try:
+                        nw._show_page(settings_page)
+                        if settings_pos is not None:
+                            self.root.update_idletasks()
+                            nw.geometry(f"+{settings_pos[0]}+{settings_pos[1]}")
+                    except Exception:
+                        pass
+                elif isinstance(w, AchievementsWindow):
+                    nw = AchievementsWindow(self.root, self)
+                elif isinstance(w, HistoryWindow):
+                    nw = HistoryWindow(self.root, self)
+                elif isinstance(w, PresetWindow):
+                    nw = PresetWindow(self.root, self)
+                elif isinstance(w, HotkeyWindow):
+                    nw = HotkeyWindow(self.root, self)
+                else:
+                    continue
+                rebuilt.append(nw)
+            except Exception:
+                log("重建窗口失败：\n" + traceback.format_exc())
+        for nw in rebuilt:
+            try:
+                nw.lift()
             except Exception:
                 pass
+        try:
             self._sync_tray_state()
-            self.toast("已切换到" + ("深色" if dark else "浅色") + "主题")
         except Exception:
-            log("重建结果窗口失败：\n" + traceback.format_exc())
+            pass
+        self.toast("已切换到" + ("深色" if dark else "浅色") + "主题")
 
     def rebind_hotkeys(self) -> None:
         """改了快捷键之后重新注册（会先停掉旧线程）。"""
