@@ -8375,6 +8375,14 @@ class App:
                 "question": getattr(win, "question", ""),
                 "last_turn": getattr(win, "_last_turn", None),
                 "follow": getattr(win, "_follow", True),
+                "status_text": win.status_lbl.cget("text"),
+                "status_fg": win.status_lbl.cget("fg"),
+                "dot_color": win.status_dot.itemcget(win._dot_item, "fill"),
+                "status_tip": getattr(getattr(win, "_status_tip", None), "text", ""),
+                "retry_shown": bool(getattr(win, "_retry_btn", None)
+                                    and win._retry_btn.winfo_manager()),
+                "key_shown": bool(getattr(win, "_key_btn", None)
+                                  and win._key_btn.winfo_manager()),
             }
             win.close()
             if state["image"] is None:
@@ -8400,6 +8408,24 @@ class App:
             new._render_thumbs()
             new._set_pending_state()
             new._stop_visual()
+            # 重建后默认文案是"正在分析"，这里还原真实状态，别再假装在分析
+            try:
+                new.status_lbl.configure(text=state["status_text"],
+                                         fg=state["status_fg"])
+                new.status_dot.itemconfigure(new._dot_item, fill=state["dot_color"])
+                if state["status_tip"]:
+                    new._status_tip.text = state["status_tip"]
+            except Exception:
+                log(traceback.format_exc())
+            try:
+                if state["key_shown"]:
+                    new._key_btn.place(relx=1.0, x=-S(96), y=S(52), anchor="ne")
+                    new._key_btn.lift()
+                elif state["retry_shown"]:
+                    new._retry_btn.place(relx=1.0, x=-S(96), y=S(52), anchor="ne")
+                    new._retry_btn.lift()
+            except Exception:
+                pass
             self._sync_tray_state()
             self.toast("已切换到" + ("深色" if dark else "浅色") + "主题")
         except Exception:
