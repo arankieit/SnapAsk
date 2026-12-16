@@ -1791,9 +1791,14 @@ class CodeCard(tk.Canvas):
 
         self._code = code
         self.btn_copy = PillButton(self, "", self._copy_code, bg=C["code_bg"],
-                                   hover=C["panel2"], fg=C["dim"], padx=0,
+                                   canvas_bg=C["code_bg"],
+                                   hover=C["hover"], fg=C["dim"], padx=0,
                                    height=S(22), radius=S(11), min_width=S(22),
-                                   image=copy_icon(S(11)))
+                                   image=copy_icon(S(12)))
+        try:
+            ToolTip(self.btn_copy, "复制代码")
+        except Exception:
+            pass
         self.create_window(width - S(10), S(8), anchor="ne", window=self.btn_copy)
 
     def _copy_code(self) -> None:
@@ -2486,14 +2491,15 @@ class PillButton(tk.Canvas):
     def __init__(self, master, text, command, *, bg="#ffffff", hover="#f1f3f5",
                  fg="#61666b", hover_fg=None, font=None, padx=10, height=28,
                  radius=11, min_width=0, bold=False, icon="", image=None,
-                 outline=None):
+                 outline=None, canvas_bg=None):
         font = font or (FONT_UI, -12, "bold" if bold else "normal")
         f = tk_font(font)
         width = max(min_width, f.measure(text) + padx * 2) if text else min_width
-        try:
-            canvas_bg = master.cget("bg")
-        except tk.TclError:
-            canvas_bg = C["window"]
+        if canvas_bg is None:
+            try:
+                canvas_bg = master.cget("bg")
+            except tk.TclError:
+                canvas_bg = C["window"]
         super().__init__(master, width=width, height=height, bg=canvas_bg,
                          highlightthickness=0, bd=0, cursor="hand2")
         self._bg, self._hover, self._fg = bg, hover, fg
