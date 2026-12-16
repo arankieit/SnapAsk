@@ -1790,8 +1790,8 @@ class CodeCard(tk.Canvas):
         self.body.bind("<MouseWheel>", self._wheel)
 
         self._code = code
-        self.btn_copy = PillButton(self, "", self._copy_code, bg=C["code_bg"],
-                                   canvas_bg=C["code_bg"],
+        self.btn_copy = PillButton(self, "", self._copy_code, bg=C["panel2"],
+                                   canvas_bg=C["code_bg"], outline=C["border"],
                                    hover=C["hover"], fg=C["dim"], padx=0,
                                    height=S(22), radius=S(11), min_width=S(22),
                                    image=copy_icon(S(12)))
