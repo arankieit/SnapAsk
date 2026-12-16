@@ -6360,6 +6360,30 @@ class Stats:
         return newly
 
 
+def achievement_progress(data: dict):
+    """返回 (已解锁数, 总数, (下一枚标题, 当前, 目标) 或 None)。"""
+    unlocked = set(data.get("unlocked") or [])
+    total = len(ACHIEVEMENTS)
+    best = None
+    for key, title, _desc, _cond in ACHIEVEMENTS:
+        if key in unlocked:
+            continue
+        field, target = {
+            "first_capture": ("captures", 1),
+            "capture_10": ("captures", 10),
+            "capture_100": ("captures", 100),
+            "translate_50": ("translates", 50),
+            "export_10": ("exports", 10),
+            "pin_first": ("pins", 1),
+            "streak_7": ("streak", 7),
+        }.get(key, ("", 1))
+        cur = int(data.get(field, 0) or 0)
+        ratio = min(cur, target) / max(1, target)
+        if best is None or ratio > best[3]:
+            best = (title, cur, target, ratio)
+    return len(unlocked), total, (best[:3] if best else None)
+
+
 def monitor_work_area(x: int, y: int) -> tuple:
     """返回指定屏幕坐标所在显示器的工作区 (x, y, w, h)。"""
     try:
@@ -6487,15 +6511,19 @@ class ResultWindow(tk.Toplevel):
                                    width=26)          # 固定上限，长错误不会挤掉右侧按钮
         self.status_lbl.pack(side="left", padx=(S(9), 0))
 
-        stats = getattr(self.app, "stats", None)
-        unlocked = len((stats.data.get("unlocked") or []) if stats else [])
-        self._achv_text = f"★ {unlocked}/{len(ACHIEVEMENTS)}"
+        _stats = getattr(self.app, "stats", None)
+        _data = _stats.data if _stats is not None else {}
+        _n, _total, _nxt = achievement_progress(_data)
+        self._achv_text = f"★ {_n}/{_total}"
+        if _nxt:
+            self._achv_text += f" · {_nxt[0]} {min(_nxt[1], _nxt[2])}/{_nxt[2]}"
         self.btn_achv = PillButton(
             bar, self._achv_text, self._open_achievements,
             bg=C["window"], hover=C["panel2"], fg=C["accent"],
             font=(FONT_UI, F(11)), padx=S(10), height=S(24), radius=S(12))
         self.btn_achv.pack(side="left", padx=(S(12), 0))
-        ToolTip(self.btn_achv, "成就")
+        self._achv_tip = ToolTip(self.btn_achv, "成就")
+        self._refresh_achv_chip()
 
         self.btn_settings = PillButton(bar, "", self._open_settings, bg=C["window"],
                                        hover=C["hover"], fg=C["dim"], padx=0,
@@ -7364,10 +7392,23 @@ class ResultWindow(tk.Toplevel):
             log(traceback.format_exc())
             self.app.toast(f"导出表格失败：{exc}")
 
-    def _refresh_achv_chip(self, unlocked: int, total: int) -> None:
+    def _refresh_achv_chip(self) -> None:
         try:
-            self._achv_text = f"★ {unlocked}/{total}"
-            self.btn_achv.itemconfigure(self.btn_achv._text, text=self._achv_text)
+            stats = getattr(self.app, "stats", None)
+            data = stats.data if stats is not None else {}
+            n, total, nxt = achievement_progress(data)
+            text = f"★ {n}/{total}"
+            tip = f"已解锁 {n}/{total}"
+            if nxt:
+                title, cur, target = nxt
+                text += f" · {title} {min(cur, target)}/{target}"
+                tip += f"\n下一枚：{title} {min(cur, target)}/{target}"
+            self._achv_text = text
+            self.btn_achv.itemconfigure(self.btn_achv._text, text=text)
+            try:
+                self._achv_tip.text = tip
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -8604,7 +8645,7 @@ class App:
             n = len((stats.data.get("unlocked") or []) if stats else [])
             total = len(ACHIEVEMENTS)
             if getattr(self, "win", None) is not None and alive(self.win):
-                self.win._refresh_achv_chip(n, total)
+                self.win._refresh_achv_chip()
             for w in list(self.root.winfo_children()):
                 if isinstance(w, SettingsWindow):
                     w._refresh_achievements()
