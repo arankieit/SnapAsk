@@ -189,6 +189,7 @@ DEFAULTS = {
     "askbar_idle_sec": 25,
     "image_max_px": 1400,
     "overlay_prewarm": True,
+    "glass": False,
     "ollama_base": "http://127.0.0.1:11434",
     "ollama_model": "qwen2.5vl:7b",
     "ollama_fallback": True,
@@ -1650,7 +1651,7 @@ class CodeCard(tk.Canvas):
         self.create_image(0, 0, image=self._bg_photo, anchor="nw")
 
         self.body = tk.Text(
-            self, bg=C["code_bg"], fg="#1b1f24", bd=0, highlightthickness=0,
+            self, bg=C["code_bg"], fg=C["text"], bd=0, highlightthickness=0,
             font=(FONT_MONO, F(14)), wrap="word", padx=0, pady=0, cursor="arrow",
             selectbackground="#ccdaff", selectforeground=C["text"],
         )
@@ -1768,7 +1769,7 @@ class MarkdownView(tk.Frame):
         t.tag_configure("bold", font=(FONT_UI, F(16), "bold"), foreground=C["text"])
         t.tag_configure("italic", font=(FONT_UI, F(16), "italic"), foreground=C["dim"])
         t.tag_configure("code", font=(FONT_MONO, F(14)), background=C["code_bg"],
-                        foreground="#1b1f24", lmargin1=m - S(6), lmargin2=m - S(6),
+                        foreground=C["text"], lmargin1=m - S(6), lmargin2=m - S(6),
                         rmargin=S(24), spacing1=S(3), spacing3=S(3))
         t.tag_configure("inline_code", font=(FONT_MONO, F(14)), background=C["panel2"],
                         foreground="#2f3540")
@@ -2939,6 +2940,99 @@ def enable_custom_shadow(win, radius: int = 12, spread: int = 22, alpha: int = 9
         return None
 
 
+# ---------------- 毛玻璃（Windows 亚克力）----------------
+GLASS_CLASSES = ("ResultWindow", "AskBar", "SettingsWindow", "HistoryWindow",
+                 "AchievementsWindow", "PresetWindow", "HotkeyWindow",
+                 "LongShotPreview", "AnnotateWindow", "TextPrompt",
+                 "ScrollHUD", "SelToolbar")
+
+
+class _ACCENT_POLICY(ctypes.Structure):
+    _fields_ = [("AccessState", ctypes.c_int), ("Flags", ctypes.c_int),
+                ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
+
+
+class _WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
+    _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p),
+                ("SizeOfData", ctypes.c_size_t)]
+
+
+_GLASS = {"on": False}
+
+
+def _bgr_hex(hexrgb: str) -> int:
+    """#RRGGBB -> 0x00BBGGRR（Windows 的 COLORREF 顺序）。"""
+    try:
+        h = hexrgb.lstrip("#")
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        return (b << 16) | (g << 8) | r
+    except Exception:
+        return 0
+
+
+def apply_glass(win) -> None:
+    """给无边框窗口加亚克力毛玻璃。
+
+    - 深色主题：SetWindowCompositionAttribute(acrylic) + 窗口 alpha 0.90，透出桌面模糊背景
+    - 浅色主题：只做半透明（alpha 0.94）——浅色染色会把 Tk 的文字洗掉
+    - 关闭：清除效果，alpha 还原 1.0
+    """
+    if getattr(win, "_no_glass", False):
+        return
+    try:
+        hwnd = USER32.GetParent(win.winfo_id()) or win.winfo_id()
+    except tk.TclError:
+        return
+    on = bool(_GLASS.get("on"))
+    dark = bool(theme.DARK)
+    if on and dark:
+        color = (0xCC << 24) | _bgr_hex(C.get("window", "#1b1d21"))
+        state, alpha = 4, 0.90
+    elif on:
+        color, state, alpha = 0, 0, 0.94
+    else:
+        color, state, alpha = 0, 0, 1.0
+    try:
+        accent = _ACCENT_POLICY(state, 2 if state else 0, color, 0)
+        data = _WINDOWCOMPOSITIONATTRIBDATA(
+            19, ctypes.cast(ctypes.byref(accent), ctypes.c_void_p),
+            ctypes.sizeof(accent))
+        USER32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+    except Exception:
+        log("毛玻璃设置失败：\n" + traceback.format_exc())
+    try:
+        win.attributes("-alpha", alpha)
+    except tk.TclError:
+        pass
+
+
+def apply_glass_to_all(root, app=None) -> None:
+    """主题/开关变化后，把当前所有该加玻璃的窗口刷新一遍。"""
+    try:
+        tops = list(root.winfo_children())
+    except tk.TclError:
+        return
+    if app is not None:
+        for attr in ("win", "askbar", "overlay"):
+            w = getattr(app, attr, None)
+            if w is not None and w not in tops:
+                tops.append(w)
+    for w in tops:
+        try:
+            if type(w).__name__ in GLASS_CLASSES:
+                apply_glass(w)
+        except Exception:
+            continue
+
+
+try:
+    USER32.SetWindowCompositionAttribute.argtypes = [
+        wintypes.HWND, ctypes.POINTER(_WINDOWCOMPOSITIONATTRIBDATA)]
+    USER32.SetWindowCompositionAttribute.restype = wintypes.BOOL
+except Exception:
+    pass
+
+
 def apply_popup_chrome(win) -> None:
     """圆角 + 系统投影，用于提问条、划词工具条这类无边框小窗。"""
     try:
@@ -2955,6 +3049,10 @@ def apply_popup_chrome(win) -> None:
             USER32.SetClassLongW(hwnd, GCL_STYLE, style | CS_DROPSHADOW)
     except Exception:
         log("弹窗圆角设置失败：\n" + traceback.format_exc())
+    try:
+        apply_glass(win)
+    except Exception:
+        pass
 
 
 _OPEN_MENU = None
@@ -4122,6 +4220,14 @@ class SettingsWindow(tk.Toplevel):
         self._label(row, "深色模式（新窗口生效）")
         self._dark_switch(row, "dark_theme")
 
+        row = self._row(self.pages['look'])
+        self._label(row, "毛玻璃背景（仅深色主题）")
+        sw_glass = ToggleSwitch(row, bool(self.cfg.get("glass", False)),
+                                lambda: self._toggle("glass"))
+        sw_glass.pack(side="right")
+        self.toggle_btns["glass"] = sw_glass
+        ToolTip(sw_glass, "Windows 亚克力模糊；浅色主题下只做半透明")
+
         for key, label in self.TOGGLES:
             if key == "dark_theme":
                 continue
@@ -4626,6 +4732,11 @@ class SettingsWindow(tk.Toplevel):
                 self.app.apply_theme_live(val)
             else:
                 set_theme(val)
+        elif key == "glass":
+            self.cfg["glass"] = val
+            _GLASS["on"] = val
+            apply_glass_to_all(self.app.root, self.app)
+            self.app.toast("毛玻璃已开启" if val else "毛玻璃已关闭")
         else:
             self.cfg[key] = val
         try:
@@ -4982,6 +5093,8 @@ class ToolTip:
 class PinWindow(tk.Toplevel):
     """把截图钉在屏幕上：置顶、可拖动、右键或 Esc 关闭。"""
 
+    _no_glass = True
+
     def __init__(self, master, image: Image.Image):
         super().__init__(master)
         self.overrideredirect(True)
@@ -5302,6 +5415,7 @@ class AskBar(tk.Toplevel):
         self.deiconify()
         self.lift()
         self.after(40, self._add_drop_shadow)
+        self.after(60, lambda: apply_glass(self))
         if focus:
             self.after(60, self._focus)
 
@@ -6399,6 +6513,7 @@ class ResultWindow(tk.Toplevel):
         self.deiconify()
         self.lift()
         self.focus_force()
+        self.after(80, lambda: apply_glass(self))
         if not getattr(self, "_borderless", False):
             self.after(60, lambda: set_native_chrome(self))
 
@@ -8788,6 +8903,10 @@ def main() -> int:
         pass
 
     cfg = load_config()
+    try:
+        _GLASS["on"] = bool(cfg.get("glass", False))
+    except Exception:
+        _GLASS["on"] = False
     try:
         set_theme(str(cfg.get("theme") or "light") == "dark")
     except Exception:

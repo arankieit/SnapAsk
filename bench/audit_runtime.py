@@ -13,6 +13,22 @@ import tkinter as tk  # noqa: E402
 
 import ask_screen as A  # noqa: E402
 
+# AUDIT_GUARD：审计只读写临时副本，绝不碰用户的 config.json / history.jsonl
+import shutil as _shutil
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+_tmpdir = _Path(_tempfile.mkdtemp(prefix="snapask_audit_"))
+try:
+    if A.CONFIG_PATH.exists():
+        _shutil.copy2(A.CONFIG_PATH, _tmpdir / "config.json")
+    if A.HISTORY_PATH.exists():
+        _shutil.copy2(A.HISTORY_PATH, _tmpdir / "history.jsonl")
+except Exception:
+    pass
+A.CONFIG_PATH = _tmpdir / "config.json"
+A.HISTORY_PATH = _tmpdir / "history.jsonl"
+
 A.enable_dpi_awareness()
 root = tk.Tk()
 root.withdraw()
