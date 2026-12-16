@@ -24,7 +24,7 @@ checks = [
     ("13 语音朗读", ["def speak_text", "System.Speech"]),
     ("14 本地 ollama 兜底", ["class OllamaClient", "def _use_ollama"]),
     ("15 模板导入导出", ["def _export_templates", "def _import_templates"]),
-    ("16 版本号常量", ['APP_VERSION = "1.1.1"']),
+    ("16 版本号常量", ['APP_VERSION = "1.1.2"']),
     ("17 诊断包导出", ["def _export_diagnostic"]),
     ("18 长截图核心(稳定+自适应)", ["def _wait_stable", "expected_delta", "target_ratio"]),
     ("19 提问条闲置消失", ["def _idle_tick", "askbar_idle_sec"]),

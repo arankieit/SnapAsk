@@ -52,7 +52,7 @@ from tkinter import ttk
 # --------------------------------------------------------------------------
 
 APP_NAME = "截问 SnapAsk"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 if getattr(sys, "frozen", False):
     # 打包成 exe：数据写在 exe 旁边，资源从解包目录读
     BASE_DIR = Path(sys.executable).resolve().parent
@@ -5152,6 +5152,8 @@ class ToolTip:
         self._job = None
         if not alive(self.widget):
             return
+        if not str(self.text or "").strip():
+            return                      # 没内容就别弹一个空白框
         self._hide()
         try:
             tip = tk.Toplevel(self.widget)
@@ -6694,7 +6696,7 @@ class ResultWindow(tk.Toplevel):
                                   fg=C["dimmer"], font=(FONT_UI, F(11)))
         self.model_lbl.pack(side="right", padx=(S(4), S(12)))
         ToolTip(self.model_lbl, "当前模型（在设置里切换）")
-        self._status_tip = ToolTip(self.status_lbl, "")
+        self._status_tip = ToolTip(self.status_lbl, "正在分析…")
         self._models = [m for m in (self.cfg.get("models") or []) if m] or \
             [self.client.model]
         self._menu = None
@@ -7379,8 +7381,12 @@ class ResultWindow(tk.Toplevel):
     def _set_pending_state(self) -> None:
         if self.pending:
             self._placeholder = "关于新截图想问什么？回车直接分析"
-            self.status_lbl.configure(
-                text=f"已添加 {len(self.pending)} 张图片 · 输入问题后回车", fg=C["accent"])
+            txt = f"已添加 {len(self.pending)} 张图片 · 输入问题后回车"
+            self.status_lbl.configure(text=txt, fg=C["accent"])
+            try:
+                self._status_tip.text = txt
+            except Exception:
+                pass
             self.status_dot.itemconfigure(self._dot_item, fill=C["accent"])
         else:
             self._placeholder = "继续追问…"
@@ -7632,6 +7638,10 @@ class ResultWindow(tk.Toplevel):
         self._usage = {}
         self.view.use_cards = False
         self.status_lbl.configure(text="正在分析", fg=C["dimmer"])
+        try:
+            self._status_tip.text = "正在分析…"
+        except Exception:
+            pass
         self.status_dot.itemconfigure(self._dot_item, fill=C["accent"])
         self._dots = 0
         for btn in (getattr(self, "_retry_btn", None),
@@ -7825,7 +7835,12 @@ class ResultWindow(tk.Toplevel):
             bits.append(f"输入 {usage.get('prompt_tokens', '?')} · 输出 "
                         f"{usage.get('completion_tokens', '?')} tokens")
         self._stop_visual()
-        self.status_lbl.configure(text="   ".join(bits), fg=C["dimmer"])
+        full = "   ".join(bits)
+        self.status_lbl.configure(text=full, fg=C["dimmer"])
+        try:
+            self._status_tip.text = full
+        except Exception:
+            pass
         self.status_dot.itemconfigure(self._dot_item, fill=C["ok"])
         self.after(150, self._fit_to_content)
 
@@ -7842,6 +7857,10 @@ class ResultWindow(tk.Toplevel):
         self._stopped = True
         self.cancel.set()
         self.status_lbl.configure(text="已停止", fg=C["dimmer"])
+        try:
+            self._status_tip.text = "已停止"
+        except Exception:
+            pass
         self.status_dot.itemconfigure(self._dot_item, fill=C["err"])
 
     def _retry(self) -> None:
