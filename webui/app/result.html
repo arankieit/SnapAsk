@@ -157,6 +157,22 @@
     <button type="button" data-ctx="quoteRegion">引用原图局部…</button>
   </div>
 
+  <div class="settings-layer" id="settingsLayer" hidden>
+    <div class="settings-scrim" id="settingsScrim"></div>
+    <aside class="settings-drawer" id="settingsDrawer" role="dialog" aria-modal="true" aria-label="设置">
+      <header class="settings-head">
+        <div class="settings-heading">
+          <span class="settings-title">设置</span>
+          <span class="settings-hint">改动即时生效</span>
+        </div>
+        <button class="icon-btn" id="settingsClose" type="button" title="关闭设置（Esc）">
+          <svg class="icon"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <iframe class="settings-frame" id="settingsFrame" title="设置" src="about:blank"></iframe>
+    </aside>
+  </div>
+
   <div class="modal-scrim" id="modalScrim" hidden>
     <div class="modal" role="dialog" aria-modal="true">
       <div class="modal-title">检测到疑似敏感信息</div>

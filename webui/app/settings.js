@@ -2,6 +2,32 @@
 (() => {
   'use strict';
 
+  const EMBED = window.self !== window.top;
+  const rpcPending = new Map();
+  let rpcSeq = 0;
+  if (EMBED) {
+    document.documentElement.classList.add('embed');
+    window.__SnapCallBridge = (name, ...args) => new Promise((resolve) => {
+      const id = ++rpcSeq;
+      rpcPending.set(id, resolve);
+      window.parent.postMessage({ type: 'snapask-settings-call', id, name, args }, '*');
+    });
+    window.addEventListener('message', (event) => {
+      const data = event.data || {};
+      if (data.type === 'snapask-settings-result') {
+        const resolve = rpcPending.get(data.id);
+        if (resolve) {
+          rpcPending.delete(data.id);
+          resolve(data.value === undefined ? null : data.value);
+        }
+      } else if (data.type === 'snapask-settings-theme') {
+        window.Snap.applyTheme(data.theme);
+      } else if (data.type === 'snapask-settings-scale') {
+        window.Snap.applyScale(data.scale);
+      }
+    });
+  }
+
   const $ = (id) => document.getElementById(id);
   const S = {
     st: null,
@@ -462,7 +488,13 @@
     });
 
     // 关闭
-    const close = () => call('close');
+    const close = () => {
+      if (EMBED) {
+        window.parent.postMessage({ type: 'snapask-settings-close' }, '*');
+        return;
+      }
+      call('close');
+    };
     $('btnClose').addEventListener('click', close);
     $('btnFootClose').addEventListener('click', close);
     document.addEventListener('keydown', (e) => {
@@ -507,9 +539,14 @@
     buildBehaviorToggles();
     bind();
     await refreshState();
+    if (EMBED) {
+      const page = new URLSearchParams(location.search).get('page');
+      if (page) setPage(page, false);
+    }
     await probeOllama();
   }
 
   window.addEventListener('pywebviewready', boot);
   if (window.pywebview && window.pywebview.api) boot();
+  if (EMBED) boot();
 })();

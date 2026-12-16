@@ -28,6 +28,9 @@
   const findInput = $('#findInput');
   const findCount = $('#findCount');
   const ctxMenu = $('#ctxMenu');
+  const settingsLayer = $('#settingsLayer');
+  const settingsScrim = $('#settingsScrim');
+  const settingsFrame = $('#settingsFrame');
 
   const state = {
     doc: '',
@@ -272,9 +275,13 @@
     if (theme !== 'dark' && theme !== 'light') return;
     root.dataset.theme = theme;
     $('#btnTheme').title = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
+    notifySettingsFrame({ type: 'snapask-settings-theme', theme });
   };
   window.__setScale = (scale) => {
-    if (scale) root.style.setProperty('--scale', String(scale));
+    if (scale) {
+      root.style.setProperty('--scale', String(scale));
+      notifySettingsFrame({ type: 'snapask-settings-scale', scale });
+    }
   };
 
   // ---------------- 状态 / 输入区 ----------------
@@ -395,7 +402,7 @@
     const res = await call('retry');
     if (res && res.error) showToast(res.error, true);
   });
-  btnNeedKey.addEventListener('click', () => call('open_settings'));
+  btnNeedKey.addEventListener('click', () => openSettingsDrawer('account'));
   $('#btnErrorClose').addEventListener('click', hideError);
 
   // ---------------- 发送 / 停止 ----------------
@@ -584,6 +591,58 @@
       requestFit(false);
     }, 150);
   }
+
+  // ---------------- 设置抽屉（结果窗内嵌完整设置页） ----------------
+  function notifySettingsFrame(message) {
+    try {
+      if (settingsFrame && settingsFrame.contentWindow) {
+        settingsFrame.contentWindow.postMessage(message, '*');
+      }
+    } catch (err) { /* ignore */ }
+  }
+
+  function closeSettingsDrawer() {
+    settingsLayer.hidden = true;
+  }
+
+  function openSettingsDrawer(page = 'look') {
+    closeSearch();
+    hideCtxMenu();
+    hideSelbar();
+    exportMenu.hidden = true;
+    const safe = ['account', 'look', 'behave', 'other'].includes(page) ? page : 'look';
+    try {
+      settingsFrame.src = `settings.html?embed=1&page=${encodeURIComponent(safe)}&_=${Date.now()}`;
+    } catch (err) { /* ignore */ }
+    settingsLayer.hidden = false;
+  }
+
+  window.__openSettingsDrawer = (page) => openSettingsDrawer(page || 'look');
+  settingsScrim.addEventListener('click', closeSettingsDrawer);
+  $('#settingsClose').addEventListener('click', closeSettingsDrawer);
+
+  window.addEventListener('message', async (event) => {
+    const source = settingsFrame.contentWindow;
+    if (source && event.source !== source) return;
+    const data = event.data || {};
+    if (data.type === 'snapask-settings-close') {
+      closeSettingsDrawer();
+      return;
+    }
+    if (data.type !== 'snapask-settings-call') return;
+    let value = null;
+    try {
+      value = await call('settings_rpc', String(data.name || ''),
+        Array.isArray(data.args) ? data.args : []);
+    } catch (err) {
+      console.error('settings bridge failed:', err);
+    }
+    try {
+      if (event.source) {
+        event.source.postMessage({ type: 'snapask-settings-result', id: data.id, value }, '*');
+      }
+    } catch (err) { /* ignore */ }
+  });
 
   // ---------------- 回答内查找 ----------------
   function clearSearchHighlights() {
@@ -857,7 +916,7 @@
   $('#btnCopyAll').addEventListener('click', () => copyAllPlain());
 
   $('#btnHistory').addEventListener('click', () => call('open_history'));
-  $('#btnSettings').addEventListener('click', () => call('open_settings'));
+  $('#btnSettings').addEventListener('click', () => openSettingsDrawer('look'));
   $('#btnAchv').addEventListener('click', () => call('open_achievements'));
   $('#btnSpeak').addEventListener('click', async () => {
     const on = await call('speak');
@@ -926,6 +985,13 @@
 
   // 键盘快捷键
   document.addEventListener('keydown', (e) => {
+    if (!settingsLayer.hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSettingsDrawer();
+      }
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
       if (!modalScrim.hidden) {

@@ -150,3 +150,9 @@ html[data-theme="dark"] .preset-row input { color-scheme: dark; }
   .hotkey-row { flex-wrap: wrap; }
   .hotkey-row input { width: 100%; }
 }
+
+/* 嵌在结果窗右侧玻璃抽屉里时，去掉独立窗口外壳 */
+html.embed, html.embed body, html.embed .window { background: transparent; }
+html.embed .titlebar, html.embed .page-head, html.embed .foot { display: none; }
+html.embed .tabs { margin-top: 8px; }
+html.embed .settings-content { padding-top: 2px; padding-bottom: 22px; }

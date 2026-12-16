@@ -2600,10 +2600,15 @@ class App:
                            else "设置开机自启失败，详见 app.log"}
 
     def _settings_file_dialog(self, dialog_type, **kwargs):
-        if self.settings is None:
+        owner = None
+        if self.settings is not None and not getattr(self.settings, "closed", False):
+            owner = self.settings
+        elif self.result is not None and not getattr(self.result, "closed", False):
+            owner = self.result
+        if owner is None:
             return None
         try:
-            res = self.settings.win.create_file_dialog(dialog_type, **kwargs)
+            res = owner.win.create_file_dialog(dialog_type, **kwargs)
         except Exception:
             self.log("文件对话框失败：\n" + traceback.format_exc())
             return None
@@ -2612,6 +2617,53 @@ class App:
         if isinstance(res, (list, tuple)):
             return str(res[0]) if res else None
         return str(res)
+
+    def settings_rpc(self, name, args=None):
+        """让结果窗里的设置抽屉（iframe）复用原有设置 API。
+
+        旧版设置入口走 SettingsApi；这里按同名操作转发到 App 的对应方法，
+        使抽屉与独立设置窗口共享同一套校验、保存与广播逻辑。
+        """
+        if not isinstance(args, (list, tuple)):
+            args = []
+        args = list(args)
+        try:
+            if name == "appearance":
+                return self.appearance()
+            if name == "init":
+                return self.settings_state()
+            if name == "update":
+                return self.settings_update(args[0] if args else {})
+            if name == "set_theme":
+                return self.settings_set_theme(str(args[0]) if args else "light")
+            if name == "edit_key":
+                return self.settings_edit_key(str(args[0]) if args else "")
+            if name == "list_models":
+                return self.settings_list_models()
+            if name == "probe_ollama":
+                return self.settings_probe_ollama()
+            if name == "use_local_model":
+                return self.settings_use_local_model()
+            if name == "import_templates":
+                return self.settings_import_templates()
+            if name == "export_templates":
+                return self.settings_export_templates()
+            if name == "export_diagnostic":
+                return self.settings_export_diagnostic()
+            if name == "open_data_folder":
+                return self.open_data_folder()
+            if name == "set_startup":
+                return self.settings_set_startup(bool(args[0]) if args else False)
+            if name == "open_achievements":
+                return self.open_achievements()
+            if name == "open_history":
+                return self.open_history()
+            if name == "rebind_hotkeys":
+                return self.settings_rebind_hotkeys()
+            return {"ok": False, "error": "未知设置操作"}
+        except Exception:
+            self.log(f"设置操作失败（{name}）：\n" + traceback.format_exc())
+            return {"ok": False, "error": "设置操作失败，详见 app.log"}
 
     def settings_rebind_hotkeys(self):
         self._start_hotkeys()

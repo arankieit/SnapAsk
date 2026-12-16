@@ -556,6 +556,9 @@ class ResultApi(BaseApi):
             return False
         return s.start()
 
+    def settings_rpc(self, name, args=None):
+        return self._app.settings_rpc(str(name or ""), args)
+
     def send(self, question, quote="", force=False):
         return self._app.result_send(str(question or ""), str(quote or ""), bool(force))
 

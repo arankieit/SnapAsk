@@ -7,6 +7,15 @@
   }
 
   async function call(name, ...args) {
+    // 嵌入到结果窗设置抽屉时，通过 postMessage 桥接到宿主窗口的 pywebview API。
+    if (typeof window.__SnapCallBridge === 'function') {
+      try {
+        return await window.__SnapCallBridge(name, ...args);
+      } catch (err) {
+        console.error('bridge failed:', name, err);
+        return null;
+      }
+    }
     try {
       const fn = api()[name];
       if (typeof fn !== 'function') return null;
