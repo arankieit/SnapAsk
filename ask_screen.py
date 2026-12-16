@@ -2552,12 +2552,15 @@ class PillButton(tk.Canvas):
             self._command()
 
     def set_style(self, bg: str | None = None, fg: str | None = None,
-                  hover: str | None = None, outline: str | None = None) -> None:
+                  hover: str | None = None, outline: str | None = None,
+                  hover_fg: str | None = None) -> None:
         """运行中换配色（描边/底色/文字），用于状态切换。"""
         self._bg = bg or self._bg
         self._hover = hover or self._hover
         self._outline = outline
         self._fg = fg or self._fg
+        if hover_fg:
+            self._hover_fg = hover_fg
         try:
             self._img = rounded_photo(self._bw, self._bh, self._br, self._bg,
                                       self._outline)
@@ -4404,10 +4407,16 @@ class SettingsWindow(tk.Toplevel):
             except tk.TclError:
                 pass
         for k, btn in self.tab_btns.items():
+            # 选中页：淡强调底色 + 强调文字；未选中：普通底色 + 灰字。
+            # 必须走 set_style 改按钮自身的配色，否则鼠标移入/移出会把高亮刷回灰色。
+            on = (k == key)
             try:
-                btn.itemconfigure(btn._text,
-                                  fill=C["accent"] if k == key else C["dim"])
-            except tk.TclError:
+                btn.set_style(
+                    bg=C["accent_soft"] if on else C["panel2"],
+                    hover=C["accent_soft"] if on else C["hover"],
+                    fg=C["accent"] if on else C["dim"],
+                    hover_fg=C["accent"] if on else C["dim"])
+            except Exception:
                 pass
         self._current_page = key
         try:
