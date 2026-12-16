@@ -8560,6 +8560,7 @@ class App:
             self.win.attach(crop)
             return
 
+        self._stats_event("captures")      # 框选成功就计数，不管要不要先弹提问条
         if self.cfg.get("ask_before_analyze", True):
             self.askbar = AskBar(
                 self.root, crop, bbox,
@@ -8588,7 +8589,6 @@ class App:
         if not self.key:
             self._need_key()
             return
-        self._stats_event("captures")
         self._open_result(crop, bbox, None)
 
     def _unlock(self, items) -> None:
