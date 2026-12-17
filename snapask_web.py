@@ -41,6 +41,7 @@ UI_DIR = RES_ROOT / "webui" / "app"
 T_RESULT = APP_NAME
 T_OVERLAY = "截问 SnapAsk · 框选"
 T_ASKBAR = "截问 SnapAsk · 提问"
+T_ASKBAR_PREVIEW = "截问 SnapAsk · 截图预览"
 T_SETTINGS = "截问 SnapAsk · 设置"
 T_HISTORY = "截问 SnapAsk · 对话历史"
 T_ACHV = "截问 SnapAsk · 成就"
@@ -336,6 +337,7 @@ class App:
         self.overlay_page_ready = threading.Event()
         self.overlay_image_loaded = threading.Event()
         self.askbar = None
+        self.askbar_preview = None
         self.askbar_page_ready = threading.Event()
         self.askbar_image_loaded = threading.Event()
         self.annotate_image_loaded = threading.Event()
@@ -522,7 +524,23 @@ class App:
                     self.askbar = None
                     self._askbar_visible = False
                     self._askbar_state = None
+                    preview = self.askbar_preview
+                    self.askbar_preview = None
+                    if preview is not None:
+                        self._close_window(preview)
                     self._restore_result_after_cancel()
+            elif kind == "askbar_preview":
+                if self.askbar_preview is ref:
+                    self.askbar_preview = None
+                    if self.askbar is not None and not self.closing:
+                        try:
+                            self.push(self.askbar, "__abPreview", False)
+                            if self._askbar_visible:
+                                self.push(self.askbar, "__abFocus")
+                        except Exception:
+                            pass
+                        if self._askbar_visible:
+                            self._bring_front_async(T_ASKBAR, delay=0.05)
             elif kind == "settings":
                 if self.settings is ref:
                     self.settings = None
@@ -1232,6 +1250,12 @@ class App:
                 self.overlay.win.hide()
             except Exception:
                 pass
+        hwnd = _hwnd(T_OVERLAY)
+        if hwnd:
+            try:
+                U.ShowWindow(hwnd, 0)
+            except Exception:
+                pass
         return was
 
     def _restore_result_after_cancel(self):
@@ -1541,6 +1565,14 @@ class App:
     def _hide_askbar(self, clear=True):
         with self._lock:
             self._askbar_visible = False
+        preview = self.askbar_preview
+        if preview is not None and not getattr(preview, "closed", False):
+            if self.askbar is not None:
+                try:
+                    self.push(self.askbar, "__abPreview", False)
+                except Exception:
+                    pass
+            self._close_window(preview)
         if self.askbar is not None:
             try:
                 self.askbar.win.hide()
@@ -1548,6 +1580,93 @@ class App:
                 pass
         if clear:
             self._askbar_state = None
+
+    def _askbar_preview_plan(self):
+        st = self._askbar_state or {}
+        img = st.get("image")
+        if img is None:
+            return None
+        sw = int(core.USER32.GetSystemMetrics(0) or 0)
+        sh = int(core.USER32.GetSystemMetrics(1) or 0)
+        if sw <= 0:
+            sw = img.width
+        if sh <= 0:
+            sh = img.height
+        factor = min(sw * 0.82 / max(1, img.width),
+                     sh * 0.82 / max(1, img.height), 1.0)
+        pw = max(1, int(round(img.width * factor)))
+        ph = max(1, int(round(img.height * factor)))
+        scale = _system_scale() or 1.0
+        lw = max(1, int(round(pw / scale)))
+        lh = max(1, int(round(ph / scale)))
+        return img, lw, lh, pw, ph, factor
+
+    def askbar_preview_payload(self):
+        try:
+            plan = self._askbar_preview_plan()
+            if plan is None:
+                return {"ok": False, "image": ""}
+            img, _lw, _lh, pw, ph, factor = plan
+            shown = img.resize((pw, ph), Image.LANCZOS) if factor < 0.9999 else img
+            return {"ok": True, "image": wc.image_data_url(shown)}
+        except Exception:
+            self.log("准备截图预览失败：\n" + traceback.format_exc())
+            return {"ok": False, "image": ""}
+
+    def askbar_open_preview(self):
+        try:
+            st = self._askbar_state or {}
+            if st.get("image") is None:
+                return {"ok": False, "error": "没有可预览的图片"}
+            preview = self.askbar_preview
+            if preview is not None and not getattr(preview, "closed", False):
+                if self.askbar is not None:
+                    self.push(self.askbar, "__abPreview", True)
+                self._bring_front_async(T_ASKBAR_PREVIEW, delay=0.05)
+                return {"ok": True}
+            plan = self._askbar_preview_plan()
+            if plan is None:
+                return {"ok": False, "error": "没有可预览的图片"}
+            _img, lw, lh, pw, ph, _factor = plan
+            try:
+                wx, wy, ww, wh = core.work_area()
+            except Exception:
+                sw = int(core.USER32.GetSystemMetrics(0) or 0)
+                sh = int(core.USER32.GetSystemMetrics(1) or 0)
+                wx, wy, ww, wh = 0, 0, sw or 1280, sh or 720
+            px = wx + max(0, (ww - pw) // 2)
+            py = wy + max(0, (wh - ph) // 2)
+            ref = self._create_window(
+                "askbar_preview", T_ASKBAR_PREVIEW, "askbar_preview.html",
+                wc.AskBarPreviewApi, width=lw, height=lh, hidden=False,
+                frameless=True, on_top=True, resizable=False, min_size=(1, 1),
+                focus=True, background="#000000")
+            self.askbar_preview = ref
+            self._apply_tool_window_async(T_ASKBAR_PREVIEW)
+            hwnd = _hwnd(T_ASKBAR_PREVIEW)
+            if hwnd:
+                _place(hwnd, px, py, pw, ph, topmost=True, show=False)
+            self._fit_preview_window_async(px, py, pw, ph)
+            if self.askbar is not None:
+                self.push(self.askbar, "__abPreview", True)
+            return {"ok": True}
+        except Exception:
+            self.log("打开截图预览失败：\n" + traceback.format_exc())
+            return {"ok": False, "error": "打开截图预览失败"}
+
+    def _fit_preview_window_async(self, x, y, w, h, delay=0.12):
+        def work():
+            time.sleep(delay)
+            hwnd = _hwnd(T_ASKBAR_PREVIEW)
+            for _ in range(30):
+                if hwnd:
+                    break
+                time.sleep(0.05)
+                hwnd = _hwnd(T_ASKBAR_PREVIEW)
+            if hwnd:
+                _place(hwnd, x, y, w, h, topmost=True, show=False)
+                _bring_front(hwnd)
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------------- 询问条动作 ----------------
     def askbar_ask(self, question: str):
@@ -3178,6 +3297,10 @@ class App:
             core.stop_speaking()
         except Exception:
             pass
+        preview = self.askbar_preview
+        self.askbar_preview = None
+        if preview is not None:
+            self._close_window(preview)
         for ref in list(self.pins):
             self._close_window(ref)
         for ref in (self.result, self.settings, self.history, self.achievements,

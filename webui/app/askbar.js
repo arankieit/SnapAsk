@@ -34,6 +34,7 @@
     lastActivity: performance.now(),
     pointerInside: false,
     popover: null,
+    previewOpen: false,
   };
 
   const SOURCE_LABEL = {
@@ -427,9 +428,11 @@
       q.disabled = true;
       btnAsk.disabled = true;
       if (presetsRow) presetsRow.hidden = true;
+      syncPreviewBox(false);
       return;
     }
     const mode = st.mode || 'image';
+    syncPreviewBox(mode === 'image' && !!st.image);
     srcTag.textContent = SOURCE_LABEL[st.source] || (mode === 'text' ? '文字' : '截图');
     q.value = '';
     q.disabled = false;
@@ -504,6 +507,29 @@
     await call('image_loaded');
   }
 
+  function syncPreviewBox(enabled) {
+    if (!previewBox) return;
+    previewBox.classList.toggle('zoomable', !!enabled);
+    if (enabled) {
+      previewBox.tabIndex = 0;
+      previewBox.setAttribute('role', 'button');
+      previewBox.setAttribute('aria-label', '查看截图大图');
+      previewBox.title = '点击查看大图';
+    } else {
+      previewBox.removeAttribute('tabindex');
+      previewBox.removeAttribute('role');
+      previewBox.removeAttribute('aria-label');
+      previewBox.removeAttribute('title');
+    }
+  }
+
+  async function openImagePreview() {
+    if (!S.st || S.st.mode !== 'image' || !S.st.image) return;
+    touch();
+    const res = await call('preview');
+    if (res && res.error) toast(res.error, true);
+  }
+
   function bind() {
     btnAsk.addEventListener('click', () => ask());
     q.addEventListener('keydown', (e) => {
@@ -526,6 +552,16 @@
       if (res && res.message) toast(res.message, !res.ok);
     });
     $('btnLongshot').addEventListener('click', () => showLongshotMenu());
+
+    if (previewBox) {
+      previewBox.addEventListener('click', openImagePreview);
+      previewBox.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openImagePreview();
+        }
+      });
+    }
 
     for (const kind of ['persona', 'target']) {
       const f = fieldFor(kind);
@@ -626,7 +662,7 @@
   function startIdleTimer() {
     if (S.idleTimer) return;
     S.idleTimer = setInterval(() => {
-      if (!S.st || S.panelBusy || S.asking || S.pointerInside || S.popover) return;
+      if (!S.st || S.panelBusy || S.asking || S.pointerInside || S.popover || S.previewOpen) return;
       const idle = Number(S.st.idle_sec || 0);
       if (idle <= 0) return;
       if (performance.now() - S.lastActivity > idle * 1000) {
@@ -638,6 +674,10 @@
   window.__abSetState = (st) => { applyState(st); };
   window.__abShow = () => { q.focus(); };
   window.__abFocus = () => { q.focus(); };
+  window.__abPreview = (open) => {
+    S.previewOpen = !!open;
+    touch();
+  };
 
   async function boot() {
     if (S.booted) return;

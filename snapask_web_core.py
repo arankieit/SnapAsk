@@ -672,6 +672,9 @@ class AskBarApi(BaseApi):
     def pin(self):
         return self._app.askbar_pin()
 
+    def preview(self):
+        return self._app.askbar_open_preview()
+
     def recapture(self):
         return self._app.askbar_recapture()
 
@@ -686,6 +689,11 @@ class AskBarApi(BaseApi):
 
     def close(self):
         return self._app.askbar_close()
+
+
+class AskBarPreviewApi(BaseApi):
+    def init(self):
+        return self._app.askbar_preview_payload()
 
 
 class SettingsApi(BaseApi):
