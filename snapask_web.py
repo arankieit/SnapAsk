@@ -60,6 +60,13 @@ CLIP_IGNORE = tuple(getattr(core, "_CLIP_IGNORE_OWNERS", ())) + (
 # Win32 helpers (own handles so we don't depend on ask_screen's prototype setup)
 U = ctypes.WinDLL("user32", use_last_error=True)
 K = ctypes.WinDLL("kernel32", use_last_error=True)
+try:
+    DWM = ctypes.WinDLL("dwmapi", use_last_error=True)
+    DWM.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                          ctypes.c_void_p, wintypes.DWORD]
+    DWM.DwmSetWindowAttribute.restype = ctypes.c_long
+except Exception:
+    DWM = None
 U.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 U.FindWindowW.restype = wintypes.HWND
 U.IsWindow.argtypes = [wintypes.HWND]
@@ -117,6 +124,9 @@ WS_THICKFRAME = 0x00040000
 WS_MAXIMIZEBOX = 0x00010000
 WS_MINIMIZEBOX = 0x00020000
 WS_CAPTION = 0x00C00000
+DWMWA_BORDER_COLOR = 34
+DWMWA_CAPTION_COLOR = 35
+DWMWA_COLOR_NONE = 0xFFFFFFFE
 HWND_TOPMOST = wintypes.HWND(-1)
 
 
@@ -168,7 +178,36 @@ def _mark_tool_window(hwnd):
         pass
 
 
-def _enable_resizable_frame(hwnd):
+def _colorref(color):
+    try:
+        text = str(color or "").strip().lstrip("#")
+        if len(text) != 6:
+            return 0x00FFFFFF
+        r = int(text[0:2], 16)
+        g = int(text[2:4], 16)
+        b = int(text[4:6], 16)
+        return r | (g << 8) | (b << 16)
+    except Exception:
+        return 0x00FFFFFF
+
+
+def _set_window_frame_colors(hwnd, background=None):
+    """让 Windows 原生可调边框跟随自绘窗口的深浅主题。"""
+    if not hwnd or not U.IsWindow(hwnd) or DWM is None:
+        return
+    try:
+        border = ctypes.c_uint(DWMWA_COLOR_NONE)
+        DWM.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR,
+                                  ctypes.byref(border), ctypes.sizeof(border))
+        if background:
+            caption = ctypes.c_uint(_colorref(background))
+            DWM.DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR,
+                                      ctypes.byref(caption), ctypes.sizeof(caption))
+    except Exception:
+        pass
+
+
+def _enable_resizable_frame(hwnd, background=None):
     """pywebview 的无边框窗口会丢掉可调边框。
 
     保留自绘标题栏的同时，把系统尺寸边框加回来，让鼠标可以拖边缘缩放。
@@ -178,11 +217,13 @@ def _enable_resizable_frame(hwnd):
             return
         style = U.GetWindowLongW(hwnd, GWL_STYLE)
         wanted = (style | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) & ~WS_CAPTION
-        if wanted == style:
-            return
-        U.SetWindowLongW(hwnd, GWL_STYLE, wanted)
-        U.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+        style_changed = wanted != style
+        if style_changed:
+            U.SetWindowLongW(hwnd, GWL_STYLE, wanted)
+        _set_window_frame_colors(hwnd, background)
+        if style_changed or background:
+            U.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
     except Exception:
         pass
 
@@ -436,13 +477,23 @@ class App:
         try:
             hwnd = _hwnd(title)
             if hwnd:
-                _enable_resizable_frame(hwnd)
+                _enable_resizable_frame(hwnd, self._bg())
                 return
             if attempt < 12:
                 timer = threading.Timer(0.08, self._apply_resizable_frame,
                                         args=(title, attempt + 1))
                 timer.daemon = True
                 timer.start()
+        except Exception:
+            pass
+
+    def _sync_window_frame_colors(self):
+        try:
+            background = self._bg()
+            for title in (T_RESULT, T_SETTINGS, T_HISTORY, T_ACHV, T_LONG_PREVIEW):
+                hwnd = _hwnd(title)
+                if hwnd and U.IsWindow(hwnd):
+                    _enable_resizable_frame(hwnd, background)
         except Exception:
             pass
 
@@ -876,6 +927,7 @@ class App:
                     self.history, self.achievements, self.annotate, self.longshot, *self.pins):
             if ref is not None:
                 self.push(ref, "__setTheme", new)
+        self._sync_window_frame_colors()
         return new
 
     def settings_set_theme(self, theme):
@@ -888,6 +940,7 @@ class App:
                         self.history, self.achievements, self.annotate, self.longshot, *self.pins):
                 if ref is not None:
                     self.push(ref, "__setTheme", new)
+            self._sync_window_frame_colors()
         return new
 
     # ------------------------------------------------------------------
@@ -2478,6 +2531,7 @@ class App:
                         self.longshot, *self.pins):
                 if ref is not None:
                     self.push(ref, "__setTheme", new_theme)
+            self._sync_window_frame_colors()
         new_scale = float(self.cfg.get("font_scale", 1.0) or 1.0)
         if abs(new_scale - old_scale) > 1e-6:
             for ref in (self.askbar, self.result, self.settings,
