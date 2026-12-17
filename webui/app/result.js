@@ -764,14 +764,28 @@
     } catch (err) { /* ignore */ }
   }
 
-  function updateMeshPointer(nx, ny) {
+  function updateMeshPointer(xPercent, yPercent) {
     if (!settingsDrawer) return;
-    const x = Math.max(-1, Math.min(1, Number(nx) || 0));
-    const y = Math.max(-1, Math.min(1, Number(ny) || 0));
+    const xPercentClamped = Math.max(0, Math.min(100, Number(xPercent) || 0));
+    const yPercentClamped = Math.max(0, Math.min(100, Number(yPercent) || 0));
+    const x = (xPercentClamped / 100) * 2 - 1;
+    const y = (yPercentClamped / 100) * 2 - 1;
     settingsDrawer.style.setProperty('--mesh-x', `${(x * 6).toFixed(2)}px`);
     settingsDrawer.style.setProperty('--mesh-y', `${(y * 4).toFixed(2)}px`);
-    settingsDrawer.style.setProperty('--glow-x', `${(50 + x * 30).toFixed(1)}%`);
-    settingsDrawer.style.setProperty('--glow-y', `${(40 + y * 24).toFixed(1)}%`);
+    settingsDrawer.style.setProperty('--glow-x', `${xPercentClamped.toFixed(1)}%`);
+    settingsDrawer.style.setProperty('--glow-y', `${yPercentClamped.toFixed(1)}%`);
+  }
+
+  function updateMeshPointerFromFrame(nx, ny) {
+    if (!settingsFrame || !settingsDrawer) return;
+    const frame = settingsFrame.getBoundingClientRect();
+    const drawer = settingsDrawer.getBoundingClientRect();
+    if (!frame.width || !frame.height || !drawer.width || !drawer.height) return;
+    const fx = Math.max(-1, Math.min(1, Number(nx) || 0));
+    const fy = Math.max(-1, Math.min(1, Number(ny) || 0));
+    const x = frame.left - drawer.left + ((fx + 1) / 2) * frame.width;
+    const y = frame.top - drawer.top + ((fy + 1) / 2) * frame.height;
+    updateMeshPointer((x / drawer.width) * 100, (y / drawer.height) * 100);
   }
 
   function syncEffectsAfterMotionChange() {
@@ -797,11 +811,11 @@
     const rect = settingsDrawer.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     updateMeshPointer(
-      ((event.clientX - rect.left) / rect.width) * 2 - 1,
-      ((event.clientY - rect.top) / rect.height) * 2 - 1,
+      ((event.clientX - rect.left) / rect.width) * 100,
+      ((event.clientY - rect.top) / rect.height) * 100,
     );
   }, { passive: true });
-  settingsDrawer.addEventListener('pointerleave', () => updateMeshPointer(0, 0));
+  settingsDrawer.addEventListener('pointerleave', () => updateMeshPointer(50, 50));
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
@@ -822,7 +836,7 @@
 
   function closeSettingsDrawer() {
     stopSettingsMesh();
-    updateMeshPointer(0, 0);
+    updateMeshPointer(50, 50);
     settingsLayer.hidden = true;
   }
 
@@ -854,7 +868,8 @@
     }
     if (data.type === 'snapask-settings-pointer') {
       if (motionAllowed() && !settingsLayer.hidden) {
-        updateMeshPointer(data.nx, data.ny);
+        if (data.leave) updateMeshPointer(50, 50);
+        else updateMeshPointerFromFrame(data.nx, data.ny);
       }
       return;
     }

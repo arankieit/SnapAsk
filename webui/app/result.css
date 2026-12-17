@@ -820,13 +820,13 @@ html[data-theme="dark"] .answer mark.search-hit {
   display: block; pointer-events: none;
   opacity: 0;
   transform: translate3d(var(--mesh-x, 0px), var(--mesh-y, 0px), 0) scale(1.06);
-  transition: opacity .4s ease, transform .7s cubic-bezier(.22, .86, .3, 1);
+  transition: opacity .4s ease, transform .3s cubic-bezier(.22, .86, .3, 1);
   will-change: transform, opacity;
 }
 .settings-glow {
   position: absolute; inset: 0; z-index: 1;
   pointer-events: none; opacity: 0;
-  background: radial-gradient(190px circle at var(--glow-x, 72%) var(--glow-y, 36%),
+  background: radial-gradient(190px circle at var(--glow-x, 50%) var(--glow-y, 50%),
     color-mix(in srgb, var(--accent) 26%, transparent), transparent 68%);
   transition: opacity .35s ease;
 }
