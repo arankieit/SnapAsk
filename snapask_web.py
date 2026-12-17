@@ -1169,23 +1169,58 @@ class App:
                 self._capturing = False
             self._restore_result_after_cancel()
             return
+        hwnd = _hwnd(T_OVERLAY)
+        if not hwnd:
+            self.log("显示框选窗口失败：找不到窗口")
+            with self._lock:
+                self._capturing = False
+            with self._control_lock:
+                self._overlay_show_requested = False
+            self._restore_result_after_cancel()
+            return
+        vx, vy, vw, vh = self._shot_screen
+        try:
+            _mark_tool_window(hwnd)
+            # 先隐藏窗口，在屏幕外完成尺寸调整和图片首帧绘制，再移回屏幕内，
+            # 避免 WebView2 首次显示时闪出一个黑色空帧。
+            U.ShowWindow(hwnd, 0)
+            if not _place(hwnd, vx + vw + 1000, vy, vw, vh, topmost=True, show=False):
+                raise RuntimeError("定位屏幕外框选窗口失败")
+            U.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+        except Exception:
+            self.log("准备框选窗口失败：\n" + traceback.format_exc())
+            try:
+                U.ShowWindow(hwnd, 0)
+            except Exception:
+                pass
+            with self._lock:
+                self._capturing = False
+            with self._control_lock:
+                self._overlay_show_requested = False
+            self._restore_result_after_cancel()
+            return
+        time.sleep(0.05)
         self.overlay_image_loaded.clear()
         self.push(self.overlay, "__ovSetImage", {
             "image": data, "attach": bool(attach),
             "w": shot.width, "h": shot.height,
         })
-        self.overlay_image_loaded.wait(2.0)
-        hwnd = _hwnd(T_OVERLAY)
-        if hwnd:
-            vx, vy, vw, vh = self._shot_screen
-            _mark_tool_window(hwnd)
-            _place(hwnd, vx, vy, vw, vh, topmost=True, show=False)
-        try:
-            self.overlay.win.show()
-        except Exception:
-            self.log("显示框选窗口失败：\n" + traceback.format_exc())
-        if hwnd:
-            _bring_front(hwnd)
+        if not self.overlay_image_loaded.wait(3.0):
+            self.log("框选截图载入超时")
+            try:
+                U.ShowWindow(hwnd, 0)
+            except Exception:
+                pass
+            with self._lock:
+                self._capturing = False
+            with self._control_lock:
+                self._overlay_show_requested = False
+            self._restore_result_after_cancel()
+            return
+        # 留几帧给 WebView2 把画布内容提交到窗口表面，再移入屏幕。
+        time.sleep(0.1)
+        _place(hwnd, vx, vy, vw, vh, topmost=True, show=False)
+        _bring_front(hwnd)
         with self._lock:
             self._overlay_visible = True
             self._capturing = False
