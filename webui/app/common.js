@@ -57,11 +57,16 @@
     }
   }
 
+  function applyMotion(on) {
+    document.documentElement.dataset.motion = on ? 'on' : 'off';
+  }
+
   async function initAppearance() {
     const a = await call('appearance');
     if (a) {
       applyTheme(a.theme);
       applyScale(a.scale);
+      if (typeof a.motion === 'boolean') applyMotion(a.motion);
     }
     return a;
   }
@@ -79,10 +84,11 @@
     return ok !== null;
   }
 
-  window.Snap = { api, call, toast, applyTheme, applyScale, initAppearance, copy };
+  window.Snap = { api, call, toast, applyTheme, applyScale, applyMotion, initAppearance, copy };
 
   window.__setTheme = applyTheme;
   window.__setScale = applyScale;
+  window.__setMotion = applyMotion;
   window.__uiToast = (text, error) => toast(text, error);
   window.__uiAchv = (state) => {
     const el = document.querySelector('[data-achv-text]');

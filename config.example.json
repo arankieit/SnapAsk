@@ -28,6 +28,7 @@
   "custom_chrome": true,
   "auto_fit": true,
   "typing_sound": false,
+  "motion": true,
   "theme": "light",
   "clipboard_watch": true,
   "longshot_max": 3,

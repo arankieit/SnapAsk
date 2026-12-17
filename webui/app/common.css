@@ -226,3 +226,30 @@ html[data-motion="off"] *::after {
 @media (prefers-color-scheme: dark) {
   /* 主题由 data-theme 控制，这里不使用系统偏好 */
 }
+
+/* 弹簧式微交互（纯 CSS，不依赖 WebGL） */
+.icon-btn {
+  transition: background-color .16s ease, color .16s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.icon-btn:hover:not(:disabled) { transform: translateY(-1px) scale(1.05); }
+.icon-btn:active:not(:disabled) { transform: scale(.9); }
+.pill-btn {
+  transition: background-color .16s ease, filter .16s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.pill-btn:hover:not(:disabled) { transform: translateY(-1px) scale(1.02); }
+.pill-btn:active:not(:disabled) { transform: scale(.95); }
+.chip {
+  transition: background-color .2s ease, color .2s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.chip:hover { transform: translateY(-1px) scale(1.03); }
+.chip:active { transform: scale(.95); }
+.seg-btn {
+  transition: background-color .18s ease, color .18s ease, box-shadow .18s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.seg-btn:hover { transform: translateY(-1px); }
+.seg-btn:active { transform: scale(.97); }
+.switch-knob { transition: transform .32s cubic-bezier(.2, 1.45, .3, 1); }

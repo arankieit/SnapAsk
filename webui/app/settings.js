@@ -24,7 +24,27 @@
         window.Snap.applyTheme(data.theme);
       } else if (data.type === 'snapask-settings-scale') {
         window.Snap.applyScale(data.scale);
+      } else if (data.type === 'snapask-settings-motion') {
+        window.Snap.applyMotion(data.motion);
       }
+    });
+
+    let pointerQueued = false;
+    let pointerLast = null;
+    window.addEventListener('pointermove', (event) => {
+      pointerLast = event;
+      if (pointerQueued) return;
+      pointerQueued = true;
+      requestAnimationFrame(() => {
+        pointerQueued = false;
+        if (!pointerLast) return;
+        const nx = (pointerLast.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+        const ny = (pointerLast.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+        window.parent.postMessage({ type: 'snapask-settings-pointer', nx, ny }, '*');
+      });
+    }, { passive: true });
+    window.addEventListener('mouseleave', () => {
+      window.parent.postMessage({ type: 'snapask-settings-pointer', nx: 0, ny: 0, leave: true }, '*');
     });
   }
 
@@ -113,6 +133,7 @@
     const scale = Number(cfg.font_scale || 1);
     $('fontValue').textContent = `${Math.round(scale * 100)}%`;
     setSwitch($('darkSwitch'), cfg.theme === 'dark');
+    setSwitch($('motionSwitch'), cfg.motion !== false);
     const now = new Date();
     // 动效不随主题变化
 
@@ -437,6 +458,26 @@
       S.st.cfg.theme = theme;
       setSwitch($('darkSwitch'), theme === 'dark');
       window.Snap.applyTheme(theme);
+    });
+    let motionUpdating = false;
+    $('motionSwitch').addEventListener('click', async () => {
+      if (motionUpdating) return;
+      motionUpdating = true;
+      const want = !$('motionSwitch').classList.contains('on');
+      setSwitch($('motionSwitch'), want);
+      try {
+        const res = await call('update', { motion: want });
+        if (!res || !res.ok) {
+          setSwitch($('motionSwitch'), !want);
+          toast((res && res.error) || '保存失败', true);
+          return;
+        }
+        if (res.state) applyState(res.state);
+        window.Snap.applyMotion(want);
+        toast(want ? '界面动效已开启' : '界面动效已关闭');
+      } finally {
+        motionUpdating = false;
+      }
     });
 
     // 其他

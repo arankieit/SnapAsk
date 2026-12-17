@@ -22,7 +22,7 @@ python snapask_web.py
 | `snapask_web.py` | 新入口和主进程：托盘、热键、剪贴板、窗口生命周期、截图/长截图/标注/贴图流程 |
 | `snapask_web_core.py` | 前端桥接 API 与 `ResultSession`（真实流式对话、历史、导出、预设、标注/长截图 API 等） |
 | `webui/app/` | 生产页面：`result.*`、`askbar.*`、`overlay.*`、`settings.*`、`history.*`、`achievements.*`、`annotate.*`、`longshot.*`、`pin.*`、`common.*` |
-| `webui/vendor/` | 第三方前端库：marked、highlight.js、Fabric.js（含许可证） |
+| `webui/vendor/` | 第三方前端库：marked、highlight.js、Fabric.js、mesh-gradient、SiriWave（含许可证） |
 | `webui/assets/` | 图标资源 |
 | `webui/` | 旧的原型（`prototype.py` 等）已移除 |
 | `ask_screen.py` | 旧 Tk 入口，同时是新应用的后端模块 |
@@ -34,7 +34,8 @@ python snapask_web.py
 - 结果窗口：真实流式输出、Markdown/代码高亮、停止/重试、追问、引用、隐私确认、历史保存、导出 Markdown / 卡片 / CSV、朗读、贴图、`Ctrl+F` 查找高亮、正文右键菜单（复制全部回答 / 复制所有代码块 / 引用选中文字 / 引用原图局部）、窗口位置与尺寸记忆、`auto_fit` 流式自适应高度、打字音效
 - 提问条：预设问题、自定义问题、人格/目标语言、翻译、OCR、标注、贴图、重新框选、长截图（可选屏数）、空闲收起
 - 框选浮层：全屏压暗、拖拽选区、悬停智能窗口、放大镜、双击整屏、右键/Esc 取消、`Ctrl+Shift+L` 长截图
-- 设置：账户、外观、行为、其他（快捷键、开机启动、本地 Ollama、模板导入导出、预设、诊断打包、打开数据目录）；结果窗齿轮 / 「填写 Key」在窗口内以右侧玻璃抽屉打开（内嵌同一套设置页，通过 postMessage 桥接），不再弹独立设置窗口；窗口位置记忆；`auto_fit` 与打字音效开关已接入
+- 设置：账户、外观、行为、其他（快捷键、开机启动、本地 Ollama、模板导入导出、预设、诊断打包、打开数据目录）；结果窗齿轮 / 「填写 Key」在窗口内以右侧玻璃抽屉打开（内嵌同一套设置页，通过 postMessage 桥接），不再弹独立设置窗口；窗口位置记忆；`auto_fit` 与打字音效开关已接入；外观页新增动效开关
+- 动效：设置抽屉的流动 mesh-gradient 背景（跟随指针轻微视差，关闭抽屉暂停 canvas）、结果窗流式 SiriWave 状态（结束后回落为静止线）、按钮/页签/抽屉的弹簧式 CSS 微交互；对应 `config.json` 的 `motion` 字段
 - 历史：搜索、按日期/收藏分组、查看详情、收藏、删除、导出
 - 成就：7 项成就及进度、历史入口
 - 标注：矩形、箭头、马赛克、模糊、画笔、橡皮、裁切、文字、拖动、撤销（Fabric.js 实现）
@@ -79,6 +80,7 @@ python snapask_web.py --capture / --quit                       # 控制已运行
 - 标注：矩形、箭头、马赛克、模糊、橡皮、文字、裁切、撤销与「完成」回填提问条
 - 长截图：屏数菜单（3/6/8/到底为止）、采集预览、Esc 取消并恢复到原窗口
 - 设置：`auto_fit` 开关读写、设置窗口位置持久化
+- 动效：流式 SiriWave 的启动 / 结束回落、设置抽屉 mesh 背景的指针跟随与关闭后重开、深色主题下的配色切换、动效开关读写
 - 提问条长截图菜单会持久化 `longshot_max`；设置 / 历史 / 成就 / 结果窗口的位置与几何写入原 `config.json` 字段
 
 另有真实 DeepSeek API 下的问答 / 追问 / 工具条、托盘、热键注册、单实例、贴图与窗口渲染验证。仍需在发布前用手工再抽查设置模板导入导出（原生文件对话框）和剪贴板接管，以及独立 exe 的首次启动。
@@ -88,3 +90,5 @@ python snapask_web.py --capture / --quit                       # 控制已运行
 - marked — MIT，见 `webui/vendor/LICENSE-marked.txt`
 - highlight.js — BSD-3-Clause，见 `webui/vendor/LICENSE-highlightjs.txt`
 - Fabric.js 5.3.0 — MIT，见 `webui/vendor/LICENSE-fabric.txt`
+- mesh-gradient (`@mesh-gradient/core` 2.0.2) — MIT，见 `webui/vendor/LICENSE-mesh-gradient.txt`
+- SiriWave 2.4.0 — MIT，见 `webui/vendor/LICENSE-siriwave.txt`

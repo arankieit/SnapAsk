@@ -54,6 +54,10 @@
 
     <div class="toolbar">
       <span class="status-dot" id="statusDot" title="状态"></span>
+      <div class="status-wave" id="statusWave" aria-hidden="true">
+        <span class="status-wave-base"></span>
+        <div class="status-wave-canvas" id="statusWaveCanvas"></div>
+      </div>
       <span class="status-text" id="statusText" title="准备中">准备中</span>
       <button class="chip" id="btnAchv" type="button" title="成就">
         <span id="achvText">★ --</span>
@@ -160,6 +164,9 @@
   <div class="settings-layer" id="settingsLayer" hidden>
     <div class="settings-scrim" id="settingsScrim"></div>
     <aside class="settings-drawer" id="settingsDrawer" role="dialog" aria-modal="true" aria-label="设置">
+      <canvas class="settings-mesh" id="settingsMesh" aria-hidden="true"></canvas>
+      <div class="settings-glow" id="settingsGlow" aria-hidden="true"></div>
+      <div class="settings-veil" aria-hidden="true"></div>
       <header class="settings-head">
         <div class="settings-heading">
           <span class="settings-title">设置</span>
@@ -188,6 +195,8 @@
 
   <script src="../vendor/marked.min.js"></script>
   <script src="../vendor/highlight.min.js"></script>
+  <script src="../vendor/mesh-gradient.min.js"></script>
+  <script src="../vendor/siriwave.umd.min.js"></script>
   <script src="result.js"></script>
 </body>
 </html>

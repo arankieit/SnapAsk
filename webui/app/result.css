@@ -154,6 +154,29 @@ html[data-theme="dark"] #btnTheme .icon-moon { display: none; }
   min-width: 0; max-width: 360px;
   transition: color .22s ease;
 }
+.status-wave {
+  position: relative; flex: none;
+  width: 58px; height: 26px;
+  overflow: visible;
+}
+.status-wave-base {
+  position: absolute; left: 50%; top: 50%;
+  width: 44px; height: 1px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  opacity: .55;
+  transition: opacity .3s ease;
+}
+.status-wave-canvas {
+  position: absolute; inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .25s ease;
+}
+.status-wave-canvas canvas { display: block; }
+.status-wave.siri-on .status-wave-canvas { opacity: 1; }
+.status-wave.siri-on .status-wave-base { opacity: 0; }
 .chip {
   display: inline-flex; align-items: center; gap: 5px;
   flex: none;
@@ -787,13 +810,43 @@ html[data-theme="dark"] .answer mark.search-hit {
   backdrop-filter: blur(30px) saturate(1.35);
   border-left: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   box-shadow: -20px 0 60px var(--shadow-lg);
-  animation: settings-drawer-in .25s cubic-bezier(.2, .8, .2, 1) both;
+  animation: settings-drawer-in .42s cubic-bezier(.18, 1.12, .28, 1) both;
 }
 @keyframes settings-drawer-in {
-  from { transform: translateX(28px); opacity: .2; }
+  from { transform: translateX(36px); opacity: 0; }
   to { transform: none; opacity: 1; }
 }
+.settings-mesh {
+  position: absolute; z-index: 0;
+  left: -7%; top: -7%; width: 114%; height: 114%;
+  display: block; pointer-events: none;
+  opacity: 0;
+  transform: translate3d(var(--mesh-x, 0px), var(--mesh-y, 0px), 0) scale(1.06);
+  transition: opacity .4s ease, transform .7s cubic-bezier(.22, .86, .3, 1);
+  will-change: transform, opacity;
+}
+.settings-glow {
+  position: absolute; inset: 0; z-index: 1;
+  pointer-events: none; opacity: 0;
+  background: radial-gradient(190px circle at var(--glow-x, 72%) var(--glow-y, 36%),
+    color-mix(in srgb, var(--accent) 26%, transparent), transparent 68%);
+  transition: opacity .35s ease;
+}
+.settings-veil {
+  position: absolute; inset: 0; z-index: 2;
+  pointer-events: none; opacity: 0;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--panel) 60%, transparent),
+    color-mix(in srgb, var(--panel) 42%, transparent));
+  transition: opacity .35s ease;
+}
+html[data-motion="on"] .settings-drawer.mesh-on .settings-mesh { opacity: .34; }
+html[data-motion="on"] .settings-drawer.mesh-on .settings-glow { opacity: .9; }
+html[data-motion="on"] .settings-drawer.mesh-on .settings-veil { opacity: .72; }
+html[data-theme="dark"][data-motion="on"] .settings-drawer.mesh-on .settings-mesh { opacity: .17; }
+html[data-theme="dark"][data-motion="on"] .settings-drawer.mesh-on .settings-veil { opacity: .82; }
 .settings-head {
+  position: relative; z-index: 3;
   flex: none;
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; padding: 18px 14px 6px 22px;
@@ -805,6 +858,39 @@ html[data-theme="dark"] .answer mark.search-hit {
 }
 .settings-hint { font-size: 11px; color: var(--dim); }
 .settings-frame {
+  position: relative; z-index: 3;
   flex: 1; min-height: 0; width: 100%;
   display: block; border: 0; background: transparent;
 }
+
+/* 弹簧式微交互（纯 CSS；关闭动效时会被 data-motion 规则统一停用） */
+.icon-btn {
+  transition: background-color .16s ease, color .16s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.icon-btn:hover:not(:disabled) { transform: translateY(-1px) scale(1.05); }
+.chip {
+  transition: transform .26s cubic-bezier(.2, 1.35, .3, 1),
+    background-color .22s ease, color .22s ease, filter .15s ease;
+}
+.chip:hover { transform: translateY(-1px) scale(1.03); }
+.pill-btn {
+  transition: background-color .16s ease, filter .16s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.pill-btn:hover:not(:disabled) { transform: translateY(-1px) scale(1.02); }
+.send-btn {
+  transition: background-color .18s ease, transform .3s cubic-bezier(.2, 1.4, .3, 1),
+    box-shadow .2s ease;
+}
+.send-btn:hover:not(:disabled) { transform: translateY(-1px) scale(1.04); }
+.add-btn {
+  transition: background-color .16s ease, color .16s ease,
+    transform .26s cubic-bezier(.2, 1.35, .3, 1);
+}
+.add-btn:hover:not(:disabled) { transform: translateY(-1px) scale(1.04); }
+.export-menu button, .ctx-menu button {
+  transition: background-color .14s ease, transform .2s cubic-bezier(.2, 1.3, .3, 1);
+}
+.export-menu button:hover:not(:disabled),
+.ctx-menu button:hover:not(:disabled) { transform: translateX(2px); }

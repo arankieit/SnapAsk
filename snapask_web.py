@@ -319,7 +319,8 @@ class App:
     # ------------------------------------------------------------------
     def appearance(self):
         return {"theme": str(self.cfg.get("theme") or "light"),
-                "scale": float(self.cfg.get("font_scale", 1.0) or 1.0)}
+                "scale": float(self.cfg.get("font_scale", 1.0) or 1.0),
+                "motion": bool(self.cfg.get("motion", True))}
 
     def _bg(self) -> str:
         return "#1b1d21" if self.cfg.get("theme") == "dark" else "#ffffff"
@@ -2385,7 +2386,7 @@ class App:
             "translate_target", "longshot_max", "askbar_idle_sec", "image_max_px",
             "magnifier", "ollama_base", "ollama_model", "ollama_fallback",
             "hotkey", "fullscreen_hotkey", "attach_hotkey", "save_hotkey", "quit_hotkey",
-            "api_base", "model", "max_tokens", "font_scale", "dark_theme", "theme",
+            "api_base", "model", "max_tokens", "font_scale", "dark_theme", "theme", "motion",
         }
         hotkey_keys = {"hotkey", "fullscreen_hotkey", "attach_hotkey",
                        "save_hotkey", "quit_hotkey"}
@@ -2441,6 +2442,13 @@ class App:
             self.push(self.result, "__rsConfig", {
                 "auto_fit": bool(self.cfg.get("auto_fit", True)),
             })
+        if "motion" in changed:
+            new_motion = bool(self.cfg.get("motion", True))
+            for ref in (self.overlay, self.askbar, self.result, self.settings,
+                        self.history, self.achievements, self.annotate,
+                        self.longshot, *self.pins):
+                if ref is not None:
+                    self.push(ref, "__setMotion", new_motion)
         rebind = bool(changed & hotkey_keys)
         if rebind:
             self._start_hotkeys()

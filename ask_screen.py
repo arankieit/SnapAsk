@@ -186,6 +186,7 @@ DEFAULTS = {
     "custom_chrome": True,
     "auto_fit": True,
     "typing_sound": False,
+    "motion": True,
     "theme": "light",
     "clipboard_watch": True,
     "clipboard_text_watch": True,
@@ -9335,5 +9336,4 @@ if __name__ == "__main__":
         except Exception:
             pass
         raise
-
 

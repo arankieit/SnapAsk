@@ -31,6 +31,11 @@
   const settingsLayer = $('#settingsLayer');
   const settingsScrim = $('#settingsScrim');
   const settingsFrame = $('#settingsFrame');
+  const settingsDrawer = $('#settingsDrawer');
+  const settingsMesh = $('#settingsMesh');
+  const settingsGlow = $('#settingsGlow');
+  const statusWaveEl = $('#statusWave');
+  const statusWaveCanvas = $('#statusWaveCanvas');
 
   const state = {
     doc: '',
@@ -52,6 +57,10 @@
     fitTimer: null,
     search: { open: false, query: '', hits: [], index: -1 },
     ctxSel: '',
+    motion: true,
+    mesh: null,
+    siri: null,
+    siriTimer: null,
   };
 
   function pyApi() {
@@ -182,6 +191,7 @@
     updatePlaceholder();
     render(false);
     startClock();
+    startStatusWave();
   };
 
   window.__rsAppend = (md) => {
@@ -217,6 +227,7 @@
     } else {
       setStatus(meta.status || '完成', 'ok');
     }
+    finishStatusWave();
   };
 
   window.__rsError = (meta = {}) => {
@@ -230,6 +241,7 @@
     state.error = meta;
     showError(meta);
     scheduleFinalFit();
+    finishStatusWave();
   };
 
   window.__rsThumbs = (tt = []) => {
@@ -275,6 +287,7 @@
     if (theme !== 'dark' && theme !== 'light') return;
     root.dataset.theme = theme;
     $('#btnTheme').title = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
+    refreshSettingsMeshColors();
     notifySettingsFrame({ type: 'snapask-settings-theme', theme });
   };
   window.__setScale = (scale) => {
@@ -592,6 +605,204 @@
     }, 150);
   }
 
+  // ---------------- 动效：SiriWave 与设置抽屉 mesh ----------------
+  function motionAllowed() {
+    return state.motion !== false;
+  }
+
+  function ensureSiriWave() {
+    if (state.siri) return state.siri;
+    if (!window.SiriWave) return null;
+    try {
+      const siri = new window.SiriWave({
+        container: statusWaveCanvas,
+        width: 58,
+        height: 26,
+        style: 'ios',
+        color: '#6b86ff',
+        amplitude: 0.02,
+        speed: 0.15,
+        autostart: false,
+        pixelDepth: 0.04,
+        lerpSpeed: 0.15,
+        globalCompositeOperation: 'source-over',
+        curveDefinition: [
+          { attenuation: 1.8, lineWidth: 1, opacity: 0.5 },
+          { attenuation: 1, lineWidth: 1.3, opacity: 0.95 },
+        ],
+      });
+      siri.stop();
+      state.siri = siri;
+      return siri;
+    } catch (err) {
+      console.warn('SiriWave init failed:', err);
+      return null;
+    }
+  }
+
+  function startStatusWave() {
+    if (!motionAllowed()) return;
+    const siri = ensureSiriWave();
+    if (!siri) return;
+    if (state.siriTimer) {
+      clearTimeout(state.siriTimer);
+      state.siriTimer = null;
+    }
+    statusWaveEl.classList.add('siri-on');
+    siri.start();
+    siri.setSpeed(0.28);
+    siri.setAmplitude(0.9);
+  }
+
+  function finishStatusWave() {
+    const siri = state.siri;
+    if (!siri) {
+      statusWaveEl.classList.remove('siri-on');
+      return;
+    }
+    siri.setSpeed(0.05);
+    siri.setAmplitude(0.015);
+    if (state.siriTimer) clearTimeout(state.siriTimer);
+    state.siriTimer = setTimeout(() => {
+      state.siriTimer = null;
+      statusWaveEl.classList.remove('siri-on');
+      try {
+        if (state.siri) state.siri.stop();
+      } catch (err) { /* ignore */ }
+    }, 900);
+  }
+
+  function stopStatusWave() {
+    if (state.siriTimer) {
+      clearTimeout(state.siriTimer);
+      state.siriTimer = null;
+    }
+    statusWaveEl.classList.remove('siri-on');
+    try {
+      if (state.siri) state.siri.stop();
+    } catch (err) { /* ignore */ }
+  }
+
+  function meshPalette() {
+    return root.dataset.theme === 'dark'
+      ? ['#3f55ff', '#995cff', '#25b8ff', '#ff5c9c']
+      : ['#8ba4ff', '#c2a6ff', '#8fe0ff', '#ffc2d3'];
+  }
+
+  function ensureSettingsMesh() {
+    if (state.mesh) return state.mesh;
+    const lib = window.MeshGradientLib;
+    if (!lib || !lib.MeshGradient) return null;
+    if (typeof lib.MeshGradient.isSupported === 'function'
+        && !lib.MeshGradient.isSupported()) return null;
+    try {
+      const mg = new lib.MeshGradient();
+      mg.init(settingsMesh, {
+        colors: meshPalette(),
+        pixelRatio: Math.min(window.devicePixelRatio || 1, 1.35),
+        targetFps: 30,
+        animationSpeed: 0.35,
+        frequency: 1,
+        appearance: 'smooth',
+        appearanceDuration: 450,
+        pauseOnOutsideViewport: false,
+        reducedMotion: 'ignore',
+        useLegacyLoadedClassBehavior: false,
+        callbacks: {
+          onError: (err) => console.warn('MeshGradient failed:', err),
+        },
+      });
+      state.mesh = mg;
+      return mg;
+    } catch (err) {
+      console.warn('MeshGradient init failed:', err);
+      settingsDrawer.classList.remove('mesh-on');
+      return null;
+    }
+  }
+
+  function startSettingsMesh() {
+    if (settingsLayer.hidden || !motionAllowed()) {
+      stopSettingsMesh();
+      return;
+    }
+    const setup = () => {
+      if (settingsLayer.hidden || !motionAllowed()) return;
+      const mg = ensureSettingsMesh();
+      if (!mg) return;
+      settingsDrawer.classList.add('mesh-on');
+      try { mg.play(); } catch (err) { /* ignore */ }
+    };
+    if (state.mesh) {
+      setup();
+    } else {
+      // 等抽屉完成布局后再创建 WebGL 上下文
+      requestAnimationFrame(() => requestAnimationFrame(setup));
+    }
+  }
+
+  function stopSettingsMesh() {
+    settingsDrawer.classList.remove('mesh-on');
+    if (state.mesh) {
+      try { state.mesh.pause(); } catch (err) { /* ignore */ }
+    }
+  }
+
+  function refreshSettingsMeshColors() {
+    if (!state.mesh) return;
+    try {
+      if (typeof state.mesh.setColors === 'function') state.mesh.setColors(meshPalette());
+      else if (typeof state.mesh.update === 'function') state.mesh.update({ colors: meshPalette() });
+    } catch (err) { /* ignore */ }
+  }
+
+  function updateMeshPointer(nx, ny) {
+    if (!settingsDrawer) return;
+    const x = Math.max(-1, Math.min(1, Number(nx) || 0));
+    const y = Math.max(-1, Math.min(1, Number(ny) || 0));
+    settingsDrawer.style.setProperty('--mesh-x', `${(x * 6).toFixed(2)}px`);
+    settingsDrawer.style.setProperty('--mesh-y', `${(y * 4).toFixed(2)}px`);
+    settingsDrawer.style.setProperty('--glow-x', `${(50 + x * 30).toFixed(1)}%`);
+    settingsDrawer.style.setProperty('--glow-y', `${(40 + y * 24).toFixed(1)}%`);
+  }
+
+  function syncEffectsAfterMotionChange() {
+    if (motionAllowed()) {
+      if (!settingsLayer.hidden) startSettingsMesh();
+      if (state.busy) startStatusWave();
+    } else {
+      stopSettingsMesh();
+      stopStatusWave();
+    }
+  }
+
+  function applyMotionState(on) {
+    state.motion = on !== false;
+    root.dataset.motion = state.motion ? 'on' : 'off';
+    notifySettingsFrame({ type: 'snapask-settings-motion', motion: state.motion });
+    syncEffectsAfterMotionChange();
+  }
+  window.__setMotion = applyMotionState;
+
+  settingsDrawer.addEventListener('pointermove', (event) => {
+    if (!motionAllowed() || settingsLayer.hidden) return;
+    const rect = settingsDrawer.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    updateMeshPointer(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      ((event.clientY - rect.top) / rect.height) * 2 - 1,
+    );
+  }, { passive: true });
+  settingsDrawer.addEventListener('pointerleave', () => updateMeshPointer(0, 0));
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopSettingsMesh();
+    } else if (!settingsLayer.hidden && motionAllowed()) {
+      startSettingsMesh();
+    }
+  });
+
   // ---------------- 设置抽屉（结果窗内嵌完整设置页） ----------------
   function notifySettingsFrame(message) {
     try {
@@ -602,6 +813,8 @@
   }
 
   function closeSettingsDrawer() {
+    stopSettingsMesh();
+    updateMeshPointer(0, 0);
     settingsLayer.hidden = true;
   }
 
@@ -615,6 +828,7 @@
       settingsFrame.src = `settings.html?embed=1&page=${encodeURIComponent(safe)}&_=${Date.now()}`;
     } catch (err) { /* ignore */ }
     settingsLayer.hidden = false;
+    startSettingsMesh();
   }
 
   window.__openSettingsDrawer = (page) => openSettingsDrawer(page || 'look');
@@ -627,6 +841,12 @@
     const data = event.data || {};
     if (data.type === 'snapask-settings-close') {
       closeSettingsDrawer();
+      return;
+    }
+    if (data.type === 'snapask-settings-pointer') {
+      if (motionAllowed() && !settingsLayer.hidden) {
+        updateMeshPointer(data.nx, data.ny);
+      }
       return;
     }
     if (data.type !== 'snapask-settings-call') return;
@@ -1060,6 +1280,7 @@
     if (!a) return;
     if (a.theme) window.__setTheme(a.theme);
     if (a.scale) window.__setScale(a.scale);
+    if (typeof a.motion === 'boolean') applyMotionState(a.motion);
   }
 
   function applyInit(info) {
@@ -1077,6 +1298,7 @@
     if (typeof info.auto_fit === 'boolean') state.autoFit = info.auto_fit;
     updateSendButton();
     render(false);
+    if (state.busy) startStatusWave();
   }
 
   async function boot() {

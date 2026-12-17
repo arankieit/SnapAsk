@@ -9,3 +9,9 @@ Third-party assets bundled locally (no network needed at runtime):
 - fabric.min.js (Fabric.js 5.3.0) — MIT License
   https://github.com/fabricjs/fabric.js
   License text: LICENSE-fabric.txt
+- mesh-gradient.min.js (@mesh-gradient/core 2.0.2) — MIT License
+  https://github.com/mikhailmogilnikov/mesh-gradient
+  License text: LICENSE-mesh-gradient.txt
+- siriwave.umd.min.js (SiriWave 2.4.0) — MIT License
+  https://github.com/kopiro/siriwave
+  License text: LICENSE-siriwave.txt
