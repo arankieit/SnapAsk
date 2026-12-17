@@ -727,10 +727,6 @@ class App:
             self._start_tray()
             self._prewarm_controls()
             threading.Thread(target=self._clipboard_loop, daemon=True).start()
-            try:
-                self.toast(f"{APP_NAME} · {self.hotkey_map.get('capture', '').upper()} 框选提问")
-            except Exception:
-                pass
             if self.dev_window:
                 threading.Thread(target=self._open_dev_window, daemon=True).start()
         except Exception:

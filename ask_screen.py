@@ -9161,8 +9161,6 @@ class App:
             pass
 
     def run(self) -> None:
-        cap = self.hotkey_map.get("capture", "（未注册）")
-        self.toast(f"截问 SnapAsk · {cap.upper()} 框选提问")
         try:
             self.root.after(1500, self._clip_tick)
         except tk.TclError:
@@ -9336,4 +9334,3 @@ if __name__ == "__main__":
         except Exception:
             pass
         raise
-
