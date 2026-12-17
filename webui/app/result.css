@@ -838,10 +838,10 @@ html[data-theme="dark"] .answer mark.search-hit {
     color-mix(in srgb, var(--panel) 42%, transparent));
   transition: opacity .35s ease;
 }
-html[data-motion="on"] .settings-drawer.mesh-on .settings-mesh { opacity: .34; }
-html[data-motion="on"] .settings-drawer.mesh-on .settings-glow { opacity: .9; }
+html[data-motion="on"] .settings-drawer.mesh-on:hover .settings-mesh { opacity: .34; }
+html[data-motion="on"] .settings-drawer.mesh-on:hover .settings-glow { opacity: .9; }
 html[data-motion="on"] .settings-drawer.mesh-on .settings-veil { opacity: .72; }
-html[data-theme="dark"][data-motion="on"] .settings-drawer.mesh-on .settings-mesh { opacity: .17; }
+html[data-theme="dark"][data-motion="on"] .settings-drawer.mesh-on:hover .settings-mesh { opacity: .17; }
 html[data-theme="dark"][data-motion="on"] .settings-drawer.mesh-on .settings-veil { opacity: .82; }
 .settings-head {
   position: relative; z-index: 3;
