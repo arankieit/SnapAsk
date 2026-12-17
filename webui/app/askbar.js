@@ -13,10 +13,6 @@
   const targetField = $('targetField');
   const personaText = $('personaText');
   const targetText = $('targetText');
-  const selectPop = $('selectPop');
-  const selectPopHead = $('selectPopHead');
-  const selectPopList = $('selectPopList');
-  const barEl = $('bar');
   const panel = $('panel');
   const previewBox = $('previewBox');
   const previewImg = $('previewImg');
@@ -35,6 +31,9 @@
     pointerInside: false,
     popover: null,
     previewOpen: false,
+    menuTicket: 0,
+    menuClosedAt: 0,
+    menuClosedKind: '',
   };
 
   const SOURCE_LABEL = {
@@ -78,79 +77,81 @@
     }
   }
 
-  function closeSelectMenu(opts = {}) {
+  function recentBlurMenuClose(kind) {
+    if (S.menuClosedKind !== kind) return false;
+    if (performance.now() - S.menuClosedAt > 220) return false;
+    S.menuClosedKind = '';
+    return true;
+  }
+
+  async function closeSelectMenu(opts = {}) {
     if (!S.popover) return;
     const kind = S.popover;
     S.popover = null;
-    if (selectPop) selectPop.hidden = true;
-    if (barEl) barEl.style.minHeight = '';
+    S.menuTicket++;
     syncMiniFields();
     touch();
     const f = fieldFor(kind);
     if (opts.focusTrigger && f && f.button) f.button.focus({ preventScroll: true });
-    if (opts.resize !== false) resizeWindow();
+    await call('close_menu', opts.reason || 'askbar');
   }
 
-  function openSelectMenu(kind) {
+  async function openSelectMenu(kind) {
     const f = fieldFor(kind);
-    if (!f || !f.select || !f.button || f.select.disabled || !selectPop || !selectPopList) return;
+    if (!f || !f.select || !f.button || f.select.disabled) return;
     if (S.popover === kind) {
-      closeSelectMenu({ resize: true, focusTrigger: true });
+      await closeSelectMenu({ focusTrigger: true, reason: 'toggle' });
       return;
     }
-    if (S.popover) closeSelectMenu({ resize: false });
-
-    selectPopList.innerHTML = '';
-    selectPopList.setAttribute('aria-label', f.label);
-    if (selectPopHead) selectPopHead.textContent = f.label;
-    for (const opt of Array.from(f.select.options)) {
-      const item = make('button', 'select-option' + (opt.value === f.select.value ? ' selected' : ''));
-      item.type = 'button';
-      item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', opt.value === f.select.value ? 'true' : 'false');
-      item.tabIndex = -1;
-      item.appendChild(make('span', 'select-option-text', opt.textContent));
-      const check = make('span', 'select-check');
-      check.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>';
-      item.appendChild(check);
-      item.addEventListener('click', () => chooseSelect(kind, opt.value));
-      selectPopList.appendChild(item);
-    }
-
+    if (S.popover) await closeSelectMenu({ reason: 'switch' });
+    const ticket = ++S.menuTicket;
     S.popover = kind;
     syncMiniFields();
-    selectPop.style.visibility = 'hidden';
-    selectPop.hidden = false;
-    const barRect = barEl.getBoundingClientRect();
-    const trigRect = f.button.getBoundingClientRect();
-    const margin = 8;
-    const maxLeft = Math.max(margin, barRect.width - selectPop.offsetWidth - margin);
-    const left = Math.min(Math.max(margin, trigRect.left - barRect.left), maxLeft);
-    const top = trigRect.bottom - barRect.top + 6;
-    selectPop.style.left = `${Math.round(left)}px`;
-    selectPop.style.top = `${Math.round(top)}px`;
-    const required = top + selectPop.offsetHeight + 10;
-    barEl.style.minHeight = `${Math.ceil(Math.max(barRect.height, required))}px`;
-    selectPop.style.visibility = '';
-    resizeWindow();
     touch();
-
-    const selected = selectPopList.querySelector('.select-option.selected')
-      || selectPopList.querySelector('.select-option');
-    if (selected) {
-      selected.focus({ preventScroll: true });
-      selected.scrollIntoView({ block: 'nearest' });
+    const rect = f.button.getBoundingClientRect();
+    const res = await call('open_menu', kind, {
+      left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+    });
+    if (ticket !== S.menuTicket) return;
+    if (!res || !res.ok) {
+      if (S.popover === kind) {
+        S.popover = null;
+        syncMiniFields();
+      }
+      if (res && res.error) toast(res.error, true);
     }
   }
 
-  function chooseSelect(kind, value) {
-    const f = fieldFor(kind);
-    if (!f || !f.select || f.select.disabled) return;
-    const changed = f.select.value !== value;
-    if (changed) f.select.value = value;
-    closeSelectMenu({ resize: true, focusTrigger: true });
-    if (changed) f.select.dispatchEvent(new Event('change', { bubbles: true }));
+  function applyMenuClosed(kind, reason) {
+    if (reason === 'blur' && kind) {
+      S.menuClosedKind = kind;
+      S.menuClosedAt = performance.now();
+    }
+    if (!S.popover) return;
+    if (kind && S.popover !== kind) return;
+    const f = fieldFor(S.popover);
+    S.popover = null;
+    S.menuTicket++;
+    syncMiniFields();
     touch();
+    if ((reason === 'escape' || reason === 'tab') && f && f.button) {
+      f.button.focus({ preventScroll: true });
+    }
+  }
+
+  function applyMenuChoose(kind, value) {
+    if (S.popover && S.popover !== kind) return;
+    const f = fieldFor(kind);
+    if (!f || !f.select) return;
+    S.popover = null;
+    S.menuTicket++;
+    syncMiniFields();
+    touch();
+    if (f.select.value !== value) {
+      f.select.value = value;
+      f.select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (f.button) f.button.focus({ preventScroll: true });
   }
 
   function touch() {
@@ -217,7 +218,7 @@
       if (el && !el.hidden) el.disabled = S.panelBusy;
     }
     targetSel.disabled = S.panelBusy;
-    if (S.panelBusy && S.popover === 'target') closeSelectMenu({ resize: false });
+    if (S.panelBusy && S.popover === 'target') closeSelectMenu({ reason: 'busy' });
     syncMiniFields();
     q.disabled = S.panelBusy || !S.st;
     btnAsk.disabled = S.panelBusy || !S.st || S.asking;
@@ -232,7 +233,7 @@
   }
 
   function openPanel(node, kind) {
-    closeSelectMenu({ resize: false });
+    closeSelectMenu({ reason: 'panel' });
     panel.innerHTML = '';
     panel.appendChild(node);
     panel.hidden = false;
@@ -421,7 +422,7 @@
     S.st = st || null;
     S.panelBusy = false;
     S.asking = false;
-    closeSelectMenu({ resize: false });
+    closeSelectMenu({ reason: 'state' });
     closePanel();
     touch();
     if (!S.st) {
@@ -567,7 +568,8 @@
       const f = fieldFor(kind);
       if (!f || !f.button) continue;
       f.button.addEventListener('click', () => {
-        if (S.popover === kind) closeSelectMenu({ resize: true, focusTrigger: true });
+        if (recentBlurMenuClose(kind)) return;
+        if (S.popover === kind) closeSelectMenu({ focusTrigger: true, reason: 'toggle' });
         else openSelectMenu(kind);
       });
       f.button.addEventListener('keydown', (e) => {
@@ -578,14 +580,6 @@
         }
       });
     }
-    document.addEventListener('pointerdown', (e) => {
-      if (!S.popover) return;
-      const target = e.target;
-      if (selectPop && target && selectPop.contains(target)) return;
-      if (target && target.closest && target.closest('.mini-field')) return;
-      closeSelectMenu();
-    });
-    window.addEventListener('blur', () => closeSelectMenu());
 
     personaSel.addEventListener('change', async () => {
       const res = await call('set_persona', personaSel.value);
@@ -604,30 +598,10 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (S.popover) {
-        const options = Array.from(selectPopList.querySelectorAll('.select-option'));
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          closeSelectMenu({ resize: true, focusTrigger: true });
-          return;
-        }
-        if (e.key === 'Tab') {
-          closeSelectMenu({ resize: true, focusTrigger: true });
-          return;
-        }
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
-          if (!options.length) return;
-          e.preventDefault();
-          const active = options.indexOf(document.activeElement);
-          let next;
-          if (e.key === 'End') next = options.length - 1;
-          else if (e.key === 'Home') next = 0;
-          else if (e.key === 'ArrowDown') next = active < 0 ? 0 : (active + 1) % options.length;
-          else next = active < 0 ? options.length - 1 : (active - 1 + options.length) % options.length;
-          options[next].focus();
-          options[next].scrollIntoView({ block: 'nearest' });
-          return;
-        }
+      if (S.popover && e.key === 'Escape') {
+        e.preventDefault();
+        closeSelectMenu({ focusTrigger: true, reason: 'escape' });
+        return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -678,6 +652,8 @@
     S.previewOpen = !!open;
     touch();
   };
+  window.__abMenuClosed = (kind, reason) => { applyMenuClosed(kind, reason); };
+  window.__abMenuChoose = (kind, value) => { applyMenuChoose(kind, value); };
 
   async function boot() {
     if (S.booted) return;

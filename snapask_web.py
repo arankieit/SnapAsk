@@ -42,6 +42,7 @@ T_RESULT = APP_NAME
 T_OVERLAY = "截问 SnapAsk · 框选"
 T_ASKBAR = "截问 SnapAsk · 提问"
 T_ASKBAR_PREVIEW = "截问 SnapAsk · 截图预览"
+T_ASKBAR_MENU = "截问 SnapAsk · 菜单"
 T_SETTINGS = "截问 SnapAsk · 设置"
 T_HISTORY = "截问 SnapAsk · 对话历史"
 T_ACHV = "截问 SnapAsk · 成就"
@@ -74,6 +75,8 @@ U.IsWindow.argtypes = [wintypes.HWND]
 U.IsWindow.restype = wintypes.BOOL
 U.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 U.GetWindowRect.restype = wintypes.BOOL
+U.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+U.ClientToScreen.restype = wintypes.BOOL
 try:
     U.IsZoomed.argtypes = [wintypes.HWND]
     U.IsZoomed.restype = wintypes.BOOL
@@ -338,6 +341,9 @@ class App:
         self.overlay_image_loaded = threading.Event()
         self.askbar = None
         self.askbar_preview = None
+        self.askbar_menu = None
+        self._askbar_menu_kind = None
+        self._askbar_menu_data = None
         self.askbar_page_ready = threading.Event()
         self.askbar_image_loaded = threading.Event()
         self.annotate_image_loaded = threading.Event()
@@ -528,6 +534,7 @@ class App:
                     self.askbar_preview = None
                     if preview is not None:
                         self._close_window(preview)
+                    self._close_askbar_menu_window()
                     self._restore_result_after_cancel()
             elif kind == "askbar_preview":
                 if self.askbar_preview is ref:
@@ -537,6 +544,19 @@ class App:
                             self.push(self.askbar, "__abPreview", False)
                             if self._askbar_visible:
                                 self.push(self.askbar, "__abFocus")
+                        except Exception:
+                            pass
+                        if self._askbar_visible:
+                            self._bring_front_async(T_ASKBAR, delay=0.05)
+            elif kind == "askbar_menu":
+                if self.askbar_menu is ref:
+                    menu_kind = self._askbar_menu_kind or ""
+                    self.askbar_menu = None
+                    self._askbar_menu_kind = None
+                    self._askbar_menu_data = None
+                    if self.askbar is not None and not self.closing:
+                        try:
+                            self.push(self.askbar, "__abMenuClosed", menu_kind, "window")
                         except Exception:
                             pass
                         if self._askbar_visible:
@@ -1565,6 +1585,14 @@ class App:
     def _hide_askbar(self, clear=True):
         with self._lock:
             self._askbar_visible = False
+        if self.askbar_menu is not None:
+            menu_kind = self._askbar_menu_kind or ""
+            if self.askbar is not None:
+                try:
+                    self.push(self.askbar, "__abMenuClosed", menu_kind, "askbar")
+                except Exception:
+                    pass
+            self._close_askbar_menu_window()
         preview = self.askbar_preview
         if preview is not None and not getattr(preview, "closed", False):
             if self.askbar is not None:
@@ -1618,6 +1646,14 @@ class App:
             st = self._askbar_state or {}
             if st.get("image") is None:
                 return {"ok": False, "error": "没有可预览的图片"}
+            if self.askbar_menu is not None:
+                menu_kind = self._askbar_menu_kind or ""
+                self._close_askbar_menu_window()
+                if self.askbar is not None:
+                    try:
+                        self.push(self.askbar, "__abMenuClosed", menu_kind, "preview")
+                    except Exception:
+                        pass
             preview = self.askbar_preview
             if preview is not None and not getattr(preview, "closed", False):
                 if self.askbar is not None:
@@ -1646,7 +1682,7 @@ class App:
             hwnd = _hwnd(T_ASKBAR_PREVIEW)
             if hwnd:
                 _place(hwnd, px, py, pw, ph, topmost=True, show=False)
-            self._fit_preview_window_async(px, py, pw, ph)
+            self._fit_popup_window_async(T_ASKBAR_PREVIEW, px, py, pw, ph)
             if self.askbar is not None:
                 self.push(self.askbar, "__abPreview", True)
             return {"ok": True}
@@ -1654,19 +1690,177 @@ class App:
             self.log("打开截图预览失败：\n" + traceback.format_exc())
             return {"ok": False, "error": "打开截图预览失败"}
 
-    def _fit_preview_window_async(self, x, y, w, h, delay=0.12):
+    def _fit_popup_window_async(self, title, x, y, w, h, delay=0.12):
         def work():
             time.sleep(delay)
-            hwnd = _hwnd(T_ASKBAR_PREVIEW)
+            hwnd = _hwnd(title)
             for _ in range(30):
                 if hwnd:
                     break
                 time.sleep(0.05)
-                hwnd = _hwnd(T_ASKBAR_PREVIEW)
+                hwnd = _hwnd(title)
             if hwnd:
                 _place(hwnd, x, y, w, h, topmost=True, show=False)
                 _bring_front(hwnd)
         threading.Thread(target=work, daemon=True).start()
+
+    def _askbar_menu_fields(self, kind):
+        cfg = self.cfg
+        if kind == "persona":
+            names = [str(x) for x in (cfg.get("personas") or {}).keys()]
+            current = str(cfg.get("persona") or "正经")
+            title = "人格"
+        elif kind == "target":
+            names = [str(x) for x in TARGETS]
+            current = str(cfg.get("translate_target") or "自动")
+            title = "译至"
+        else:
+            return None
+        if not names:
+            return None
+        if current not in names:
+            current = names[0]
+        return {"kind": kind, "title": title, "options": names, "value": current}
+
+    def _askbar_menu_layout(self, fields, anchor):
+        hwnd = _hwnd(T_ASKBAR)
+        if not hwnd or not isinstance(anchor, dict):
+            return None
+        try:
+            left = float(anchor.get("left", 0) or 0)
+            top = float(anchor.get("top", 0) or 0)
+            bottom = float(anchor.get("bottom", 0) or 0)
+        except Exception:
+            return None
+        origin = wintypes.POINT(0, 0)
+        if not U.ClientToScreen(hwnd, ctypes.byref(origin)):
+            return None
+        scale = _dpi_scale(hwnd) or 1.0
+        ax_left = origin.x + int(round(left * scale))
+        ax_top = origin.y + int(round(top * scale))
+        ax_bottom = origin.y + int(round(bottom * scale))
+        count = max(1, len(fields.get("options") or []))
+        w_css = 216.0
+        # 与 askbar_menu.css 的盒子尺寸保持一致（标题/容器 + 每项 30px/2px）。
+        h_css = min(360.0, 33.0 + 32.0 * count)
+        try:
+            wx, wy, ww, wh = core.monitor_work_area(
+                ax_left, (ax_top + ax_bottom) // 2)
+        except Exception:
+            try:
+                wx, wy, ww, wh = core.work_area()
+            except Exception:
+                return None
+        w = max(1, int(round(w_css * scale)))
+        h = max(1, int(round(h_css * scale)))
+        margin = max(1, int(round(8 * scale)))
+        if w > ww - margin * 2:
+            w = max(1, ww - margin * 2)
+        if h > wh - margin * 2:
+            h = max(1, wh - margin * 2)
+        x = max(wx + margin, min(ax_left, wx + ww - w - margin))
+        y = ax_bottom + int(round(6 * scale))
+        if y + h > wy + wh - margin:
+            y = ax_top - h - int(round(6 * scale))
+        y = max(wy + margin, min(y, wy + wh - h - margin))
+        return {
+            "x": int(x), "y": int(y), "w": int(w), "h": int(h),
+            "w_css": w / scale, "h_css": h / scale,
+        }
+
+    def _close_askbar_menu_window(self):
+        ref = self.askbar_menu
+        self.askbar_menu = None
+        self._askbar_menu_kind = None
+        self._askbar_menu_data = None
+        if ref is not None and not getattr(ref, "closed", False):
+            self._close_window(ref)
+        return ref
+
+    def askbar_menu_payload(self):
+        data = self._askbar_menu_data
+        if not data:
+            return {"ok": False}
+        return {"ok": True, **data}
+
+    def askbar_open_menu(self, kind, anchor=None):
+        try:
+            kind = str(kind or "")
+            fields = self._askbar_menu_fields(kind)
+            if fields is None:
+                return {"ok": False, "error": "当前没有可切换的选项"}
+            if self.askbar_preview is not None:
+                preview = self.askbar_preview
+                self.askbar_preview = None
+                if self.askbar is not None:
+                    try:
+                        self.push(self.askbar, "__abPreview", False)
+                    except Exception:
+                        pass
+                if preview is not None and not getattr(preview, "closed", False):
+                    self._close_window(preview)
+            existing = self.askbar_menu
+            if existing is not None and not getattr(existing, "closed", False):
+                if self._askbar_menu_kind == kind:
+                    self._bring_front_async(T_ASKBAR_MENU, delay=0.04)
+                    return {"ok": True}
+                self._close_askbar_menu_window()
+            layout = self._askbar_menu_layout(fields, anchor)
+            if layout is None:
+                return {"ok": False, "error": "无法定位菜单"}
+            self._askbar_menu_kind = kind
+            self._askbar_menu_data = fields
+            ref = self._create_window(
+                "askbar_menu", T_ASKBAR_MENU, "askbar_menu.html",
+                wc.AskBarMenuApi,
+                width=max(1, int(round(layout["w_css"]))),
+                height=max(1, int(round(layout["h_css"]))),
+                hidden=False, frameless=True, on_top=True, resizable=False,
+                min_size=(1, 1), focus=True, background=self._bg())
+            self.askbar_menu = ref
+            self._apply_tool_window_async(T_ASKBAR_MENU)
+            hwnd = _hwnd(T_ASKBAR_MENU)
+            if hwnd:
+                _place(hwnd, layout["x"], layout["y"], layout["w"], layout["h"],
+                       topmost=True, show=False)
+            self._fit_popup_window_async(
+                T_ASKBAR_MENU, layout["x"], layout["y"],
+                layout["w"], layout["h"], delay=0.08)
+            return {"ok": True}
+        except Exception:
+            self.log("打开提问条菜单失败：\n" + traceback.format_exc())
+            self._close_askbar_menu_window()
+            return {"ok": False, "error": "打开菜单失败"}
+
+    def askbar_menu_choose(self, kind, value):
+        data = self._askbar_menu_data
+        if not data or data.get("kind") != kind:
+            return {"ok": False, "error": "菜单已关闭"}
+        if value not in (data.get("options") or []):
+            return {"ok": False, "error": "无效的选项"}
+        self._close_askbar_menu_window()
+        if self.askbar is not None and not self.closing:
+            try:
+                self.push(self.askbar, "__abMenuChoose", kind, value)
+            except Exception:
+                pass
+            if self._askbar_visible:
+                self._bring_front_async(T_ASKBAR, delay=0.05)
+        return {"ok": True}
+
+    def askbar_menu_dismiss(self, reason="", focus_askbar=False):
+        kind = self._askbar_menu_kind or ""
+        if self.askbar_menu is None:
+            return {"ok": True}
+        self._close_askbar_menu_window()
+        if self.askbar is not None and not self.closing:
+            try:
+                self.push(self.askbar, "__abMenuClosed", kind, str(reason or ""))
+            except Exception:
+                pass
+            if focus_askbar and self._askbar_visible:
+                self._bring_front_async(T_ASKBAR, delay=0.05)
+        return {"ok": True}
 
     # ---------------- 询问条动作 ----------------
     def askbar_ask(self, question: str):
@@ -3297,6 +3491,12 @@ class App:
             core.stop_speaking()
         except Exception:
             pass
+        menu = self.askbar_menu
+        self.askbar_menu = None
+        self._askbar_menu_kind = None
+        self._askbar_menu_data = None
+        if menu is not None:
+            self._close_window(menu)
         preview = self.askbar_preview
         self.askbar_preview = None
         if preview is not None:

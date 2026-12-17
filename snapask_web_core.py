@@ -675,6 +675,12 @@ class AskBarApi(BaseApi):
     def preview(self):
         return self._app.askbar_open_preview()
 
+    def open_menu(self, kind, anchor=None):
+        return self._app.askbar_open_menu(str(kind or ""), anchor)
+
+    def close_menu(self, reason=""):
+        return self._app.askbar_menu_dismiss(str(reason or ""), focus_askbar=False)
+
     def recapture(self):
         return self._app.askbar_recapture()
 
@@ -694,6 +700,18 @@ class AskBarApi(BaseApi):
 class AskBarPreviewApi(BaseApi):
     def init(self):
         return self._app.askbar_preview_payload()
+
+
+class AskBarMenuApi(BaseApi):
+    def init(self):
+        return self._app.askbar_menu_payload()
+
+    def choose(self, kind, value):
+        return self._app.askbar_menu_choose(str(kind or ""), str(value or ""))
+
+    def dismiss(self, reason=""):
+        reason = str(reason or "")
+        return self._app.askbar_menu_dismiss(reason, focus_askbar=reason in ("escape", "tab"))
 
 
 class SettingsApi(BaseApi):
