@@ -34,6 +34,11 @@
   const settingsDrawer = $('#settingsDrawer');
   const settingsMesh = $('#settingsMesh');
   const settingsGlow = $('#settingsGlow');
+  const achvLayer = $('#achvLayer');
+  const achvScrim = $('#achvScrim');
+  const achvList = $('#achvList');
+  const achvHint = $('#achvHint');
+  const achvChip = $('#btnAchv');
   const statusWaveEl = $('#statusWave');
   const statusWaveCanvas = $('#statusWaveCanvas');
 
@@ -61,6 +66,7 @@
     mesh: null,
     siri: null,
     siriTimer: null,
+    achvSeq: 0,
   };
 
   function pyApi() {
@@ -273,7 +279,10 @@
   };
 
   window.__uiToast = showToast;
-  window.__uiAchv = (meta = {}) => window.__rsAchv(meta);
+  window.__uiAchv = (meta = {}) => {
+    window.__rsAchv(meta);
+    if (achvLayer && !achvLayer.hidden) loadAchievements(true);
+  };
   window.__ready = false;
   window.__state = () => ({
     busy: state.busy,
@@ -818,6 +827,7 @@
   }
 
   function openSettingsDrawer(page = 'look') {
+    closeAchievementsDrawer();
     closeSearch();
     hideCtxMenu();
     hideSelbar();
@@ -862,6 +872,116 @@
       }
     } catch (err) { /* ignore */ }
   });
+
+  // ---------------- 成就侧边抽屉 ----------------
+  function closeAchievementsDrawer() {
+    if (!achvLayer || achvLayer.hidden) return;
+    state.achvSeq += 1;
+    achvLayer.hidden = true;
+    if (achvChip) achvChip.setAttribute('aria-expanded', 'false');
+  }
+
+  function makeAchvCard(item) {
+    const card = document.createElement('div');
+    card.className = 'achv-card' + (item.unlocked ? ' unlocked' : '');
+    const icon = document.createElement('div');
+    icon.className = 'achv-icon';
+    icon.innerHTML = '<svg viewBox="0 0 24 24" class="icon" aria-hidden="true">'
+      + '<use href="#i-star"></use></svg>';
+    const main = document.createElement('div');
+    main.className = 'achv-main';
+    const row = document.createElement('div');
+    row.className = 'achv-row';
+    const name = document.createElement('div');
+    name.className = 'achv-name';
+    name.textContent = item.title || '';
+    const status = document.createElement('div');
+    status.className = 'achv-state';
+    status.textContent = item.unlocked ? '已解锁' : '未解锁';
+    row.appendChild(name);
+    row.appendChild(status);
+    const desc = document.createElement('div');
+    desc.className = 'achv-desc';
+    desc.textContent = item.desc || '';
+    main.appendChild(row);
+    main.appendChild(desc);
+    const target = Math.max(1, Number(item.target || 1));
+    const cur = Math.min(Number(item.current || 0), target);
+    const bar = document.createElement('div');
+    bar.className = 'achv-bar';
+    const fill = document.createElement('i');
+    fill.className = 'achv-fill';
+    fill.style.width = `${Math.min(100, Math.round(cur / target * 100))}%`;
+    bar.appendChild(fill);
+    main.appendChild(bar);
+    const progress = document.createElement('div');
+    progress.className = 'achv-progress';
+    const left = document.createElement('span');
+    left.textContent = item.unlocked ? '已完成' : '进度';
+    const right = document.createElement('span');
+    right.textContent = `${cur} / ${target}`;
+    progress.appendChild(left);
+    progress.appendChild(right);
+    main.appendChild(progress);
+    card.appendChild(icon);
+    card.appendChild(main);
+    return card;
+  }
+
+  function renderAchievements(data) {
+    const items = Array.isArray(data && data.items) ? data.items : [];
+    const achv = (data && data.achv) || {};
+    if (achvHint) {
+      achvHint.textContent = achv.total
+        ? `已解锁 ${achv.unlocked}/${achv.total} · 继续加油`
+        : '';
+    }
+    if (data && data.achv) window.__rsAchv(data.achv);
+    if (!achvList) return;
+    achvList.innerHTML = '';
+    if (!items.length) {
+      achvList.innerHTML = '<div class="achv-empty">还没有成就数据。</div>';
+      return;
+    }
+    for (const item of items) achvList.appendChild(makeAchvCard(item));
+  }
+
+  async function loadAchievements(silent = false) {
+    if (!achvLayer || achvLayer.hidden) return;
+    const seq = ++state.achvSeq;
+    if (!silent) {
+      if (achvHint) achvHint.textContent = '加载中…';
+      if (achvList) achvList.innerHTML = '<div class="achv-empty">正在加载成就…</div>';
+    }
+    const data = await call('achievements_state');
+    if (seq !== state.achvSeq || !achvLayer || achvLayer.hidden) return;
+    if (!data || !Array.isArray(data.items)) {
+      if (achvHint) achvHint.textContent = '';
+      if (achvList) achvList.innerHTML = '<div class="achv-empty">暂时无法读取成就。</div>';
+      return;
+    }
+    renderAchievements(data);
+  }
+
+  function openAchievementsDrawer() {
+    if (!achvLayer) return;
+    if (!achvLayer.hidden) {
+      loadAchievements(true);
+      return;
+    }
+    closeSettingsDrawer();
+    closeSearch();
+    hideCtxMenu();
+    hideSelbar();
+    exportMenu.hidden = true;
+    achvLayer.hidden = false;
+    if (achvChip) achvChip.setAttribute('aria-expanded', 'true');
+    loadAchievements();
+  }
+
+  window.__openAchievementsDrawer = () => openAchievementsDrawer();
+  if (achvScrim) achvScrim.addEventListener('click', closeAchievementsDrawer);
+  if ($('#achvClose')) $('#achvClose').addEventListener('click', closeAchievementsDrawer);
 
   // ---------------- 回答内查找 ----------------
   function clearSearchHighlights() {
@@ -1136,7 +1256,10 @@
 
   $('#btnHistory').addEventListener('click', () => call('open_history'));
   $('#btnSettings').addEventListener('click', () => openSettingsDrawer('look'));
-  $('#btnAchv').addEventListener('click', () => call('open_achievements'));
+  $('#btnAchv').addEventListener('click', () => {
+    if (achvLayer && !achvLayer.hidden) closeAchievementsDrawer();
+    else openAchievementsDrawer();
+  });
   $('#btnSpeak').addEventListener('click', async () => {
     const on = await call('speak');
     if (typeof on === 'boolean') {
@@ -1199,6 +1322,13 @@
   }
   // 键盘快捷键
   document.addEventListener('keydown', (e) => {
+    if (!achvLayer.hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAchievementsDrawer();
+      }
+      return;
+    }
     if (!settingsLayer.hidden) {
       if (e.key === 'Escape') {
         e.preventDefault();

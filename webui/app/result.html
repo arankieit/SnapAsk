@@ -53,7 +53,8 @@
         <div class="status-wave-canvas" id="statusWaveCanvas"></div>
       </div>
       <span class="status-text" id="statusText" title="准备中">准备中</span>
-      <button class="chip" id="btnAchv" type="button" title="成就">
+      <button class="chip" id="btnAchv" type="button" title="成就"
+              aria-expanded="false" aria-controls="achvLayer">
         <span id="achvText">★ --</span>
       </button>
       <span class="spacer"></span>
@@ -171,6 +172,22 @@
         </button>
       </header>
       <iframe class="settings-frame" id="settingsFrame" title="设置" src="about:blank"></iframe>
+    </aside>
+  </div>
+
+  <div class="settings-layer" id="achvLayer" hidden>
+    <div class="settings-scrim" id="achvScrim"></div>
+    <aside class="settings-drawer achv-drawer" id="achvDrawer" role="dialog" aria-modal="true" aria-label="成就">
+      <header class="settings-head">
+        <div class="settings-heading">
+          <span class="settings-title">成就</span>
+          <span class="settings-hint" id="achvHint"></span>
+        </div>
+        <button class="icon-btn" id="achvClose" type="button" title="关闭成就（Esc）">
+          <svg class="icon"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="achv-content" id="achvList" aria-live="polite"></div>
     </aside>
   </div>
 

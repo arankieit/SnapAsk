@@ -607,6 +607,9 @@ class ResultApi(BaseApi):
     def open_achievements(self):
         return self._app.open_achievements()
 
+    def achievements_state(self):
+        return self._app.achievements_state()
+
 
 class OverlayApi(BaseApi):
     def init(self):
