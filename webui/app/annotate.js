@@ -3,7 +3,10 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const RED = '#ff3b30';
+  const INK = '#000000';
+  const MIN_ZOOM = 0.25;
+  const MAX_ZOOM = 8;
+  const ZOOM_HINT = '滚轮缩放 · 中键平移 · Ctrl+0 复位';
   const HINTS = {
     rect: '拖动矩形框；点击已有图形可拖动位置',
     arrow: '拖动箭头；点击已有图形可拖动位置',
@@ -31,6 +34,7 @@
     tool: 'rect',
     live: null,
     drawing: null,
+    panning: null,
     erasing: false,
     erased: false,
     textOpen: false,
@@ -207,6 +211,30 @@
     const dh = Math.max(1, Math.round(S.base.height * fit / dpr));
     S.canvas.setDimensions({ width: dw, height: dh });
     S.toNative = S.base.width / Math.max(1, S.canvas.getWidth());
+    resetZoom();
+  }
+
+  function resetZoom() {
+    if (!S.canvas) return;
+    S.panning = null;
+    S.canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
+    S.canvas.requestRenderAll();
+  }
+
+  function setZoomAt(screenX, screenY, nextZoom) {
+    if (!S.canvas) return;
+    const c = S.canvas;
+    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom));
+    const vpt = c.viewportTransform.slice();
+    const oldZoom = vpt[0] || 1;
+    const sceneX = (screenX - vpt[4]) / oldZoom;
+    const sceneY = (screenY - vpt[5]) / oldZoom;
+    vpt[0] = zoom;
+    vpt[3] = zoom;
+    vpt[4] = screenX - sceneX * zoom;
+    vpt[5] = screenY - sceneY * zoom;
+    c.setViewportTransform(vpt);
+    c.requestRenderAll();
   }
 
   function initCanvas(img) {
@@ -262,7 +290,7 @@
     c.skipTargetFind = S.tool === 'eraser';
     if (c.isDrawingMode) {
       const brush = new fabric.PencilBrush(c);
-      brush.color = RED;
+      brush.color = INK;
       brush.width = 3;
       c.freeDrawingBrush = brush;
     }
@@ -274,7 +302,8 @@
     document.querySelectorAll('.tool-btn[data-tool]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tool === S.tool);
     });
-    $('toolHint').textContent = HINTS[S.tool] || '';
+    const hint = HINTS[S.tool] || '';
+    $('toolHint').textContent = hint ? `${hint} · ${ZOOM_HINT}` : ZOOM_HINT;
   }
 
   // ------------------------------------------------------------------
@@ -302,14 +331,14 @@
     let obj;
     if (tool === 'arrow') {
       obj = new fabric.Line([p.x, p.y, p.x, p.y], {
-        stroke: RED, strokeWidth: 2, selectable: false, evented: false,
+        stroke: INK, strokeWidth: 2, selectable: false, evented: false,
         objectCaching: false,
       });
     } else {
       obj = new fabric.Rect({
         left: p.x, top: p.y, width: 0, height: 0,
         fill: 'rgba(0,0,0,0)',
-        stroke: RED, strokeWidth: 2,
+        stroke: INK, strokeWidth: 2,
         strokeDashArray: tool === 'rect' ? null : [4, 3],
         selectable: false, evented: false, objectCaching: false,
       });
@@ -345,7 +374,7 @@
     const obj = new fabric.Rect({
       left, top, width, height,
       fill: 'rgba(0,0,0,0)',
-      stroke: RED, strokeWidth: 2.6,
+      stroke: INK, strokeWidth: 2.6,
       selectable: true, evented: true,
       objectCaching: false,
     });
@@ -364,12 +393,12 @@
     const cx = x2 - (dx / len) * (headLen / 2);
     const cy = y2 - (dy / len) * (headLen / 2);
     const line = new fabric.Line([x1, y1, x2, y2], {
-      stroke: RED, strokeWidth: 3, strokeLineCap: 'round',
+      stroke: INK, strokeWidth: 3, strokeLineCap: 'round',
       selectable: false, evented: false,
     });
     const head = new fabric.Triangle({
       left: cx, top: cy, width: headW, height: headLen,
-      fill: RED, originX: 'center', originY: 'center', angle: angle + 90,
+      fill: INK, originX: 'center', originY: 'center', angle: angle + 90,
       selectable: false, evented: false,
     });
     const obj = new fabric.Group([line, head], {
@@ -382,7 +411,7 @@
   function addText(point, text) {
     const obj = new fabric.IText(text, {
       left: point.x, top: point.y,
-      fill: RED,
+      fill: INK,
       fontSize: 20,
       fontFamily: 'Microsoft YaHei UI, Segoe UI, sans-serif',
       fontWeight: '500',
@@ -525,6 +554,52 @@
   // Fabric 事件
   // ------------------------------------------------------------------
   function bindCanvasEvents() {
+    const wrap = $('canvasWrap');
+    wrap.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!S.canvas || S.busy || S.restoring) return;
+      const rect = S.canvas.upperCanvasEl.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const unit = e.deltaMode === 1 ? 16
+        : (e.deltaMode === 2 ? S.canvas.getHeight() : 1);
+      const factor = Math.exp(-e.deltaY * unit * 0.0015);
+      setZoomAt(x, y, S.canvas.getZoom() * factor);
+    }, { passive: false, capture: true });
+
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.button !== 1 || !S.canvas || S.busy || S.restoring) return;
+      e.preventDefault();
+      e.stopPropagation();
+      S.panning = { x: e.clientX, y: e.clientY };
+      if (S.canvas.upperCanvasEl) S.canvas.upperCanvasEl.style.cursor = 'grabbing';
+      if (S.canvas.lowerCanvasEl) S.canvas.lowerCanvasEl.style.cursor = 'grabbing';
+    }, true);
+
+    const onPanMove = (e) => {
+      if (!S.panning || !S.canvas) return;
+      const dx = e.clientX - S.panning.x;
+      const dy = e.clientY - S.panning.y;
+      if (!dx && !dy) return;
+      S.panning.x = e.clientX;
+      S.panning.y = e.clientY;
+      const vpt = S.canvas.viewportTransform.slice();
+      vpt[4] += dx;
+      vpt[5] += dy;
+      S.canvas.setViewportTransform(vpt);
+      S.canvas.requestRenderAll();
+    };
+    const onPanEnd = (e) => {
+      if (!S.panning) return;
+      if (e && e.type === 'mouseup' && e.button !== 1) return;
+      S.panning = null;
+      if (S.canvas) applyToolSettings();
+    };
+    window.addEventListener('mousemove', onPanMove);
+    window.addEventListener('mouseup', onPanEnd);
+    window.addEventListener('blur', () => onPanEnd({ type: 'blur' }));
+
     S.canvas.on('mouse:down', (opt) => {
       if (S.restoring || S.busy) return;
       const ev = opt.e || {};
@@ -633,7 +708,10 @@
     $('btnApply').disabled = true;
     $('btnCancel').disabled = true;
     let data = '';
+    const vpt = S.canvas.viewportTransform
+      ? S.canvas.viewportTransform.slice() : null;
     try {
+      if (vpt) S.canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
       data = S.canvas.toDataURL({ format: 'png', multiplier: S.toNative });
     } catch (e) {
       toast('导出图片失败', true);
@@ -641,6 +719,11 @@
       $('btnApply').disabled = false;
       $('btnCancel').disabled = false;
       return;
+    } finally {
+      if (vpt) {
+        S.canvas.setViewportTransform(vpt);
+        S.canvas.requestRenderAll();
+      }
     }
     const res = await call('apply', data, 'apply');
     if (!res || res.ok === false) {
@@ -677,7 +760,10 @@
       }
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !S.textOpen) {
+      if ((e.ctrlKey || e.metaKey) && e.key === '0' && !S.textOpen) {
+        e.preventDefault();
+        resetZoom();
+      } else if (e.key === 'Escape' && !S.textOpen) {
         e.preventDefault();
         cancelAnnotation();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !S.textOpen) {
