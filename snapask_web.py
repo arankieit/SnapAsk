@@ -370,6 +370,9 @@ class App:
         self.overlay_image_loaded = threading.Event()
         self.askbar = None
         self.askbar_preview = None
+        self._askbar_preview_geometry = None
+        self._askbar_preview_token = 0
+        self._askbar_preview_ready = False
         self.askbar_menu = None
         self._askbar_menu_kind = None
         self._askbar_menu_data = None
@@ -564,6 +567,9 @@ class App:
                     self._askbar_state = None
                     preview = self.askbar_preview
                     self.askbar_preview = None
+                    self._askbar_preview_geometry = None
+                    self._askbar_preview_ready = False
+                    self._askbar_preview_token += 1
                     if preview is not None:
                         self._close_window(preview)
                     self._close_askbar_menu_window()
@@ -571,6 +577,9 @@ class App:
             elif kind == "askbar_preview":
                 if self.askbar_preview is ref:
                     self.askbar_preview = None
+                    self._askbar_preview_geometry = None
+                    self._askbar_preview_ready = False
+                    self._askbar_preview_token += 1
                     if self.askbar is not None and not self.closing:
                         try:
                             self.push(self.askbar, "__abPreview", False)
@@ -1635,6 +1644,10 @@ class App:
                     self.push(self.askbar, "__abPreview", False)
                 except Exception:
                     pass
+            self.askbar_preview = None
+            self._askbar_preview_geometry = None
+            self._askbar_preview_ready = False
+            self._askbar_preview_token += 1
             self._close_window(preview)
         if self.askbar is not None:
             try:
@@ -1667,14 +1680,74 @@ class App:
     def askbar_preview_payload(self):
         try:
             plan = self._askbar_preview_plan()
-            if plan is None:
+            if plan is None or self._askbar_preview_geometry is None:
                 return {"ok": False, "image": ""}
             img, _lw, _lh, pw, ph, factor = plan
             shown = img.resize((pw, ph), Image.LANCZOS) if factor < 0.9999 else img
-            return {"ok": True, "image": wc.image_data_url(shown)}
+            return {"ok": True, "image": wc.image_data_url(shown),
+                    "token": self._askbar_preview_token}
         except Exception:
             self.log("准备截图预览失败：\n" + traceback.format_exc())
             return {"ok": False, "image": ""}
+
+    def _watch_askbar_preview_async(self, token):
+        def work():
+            time.sleep(4.0)
+            if (self.askbar_preview is not None and
+                    self._askbar_preview_token == token and
+                    not self._askbar_preview_ready):
+                self.log("截图预览载入超时")
+                ref = self.askbar_preview
+                self.askbar_preview = None
+                self._askbar_preview_geometry = None
+                self._askbar_preview_ready = False
+                self._askbar_preview_token += 1
+                if self.askbar is not None and not self.closing:
+                    try:
+                        self.push(self.askbar, "__abPreview", False)
+                    except Exception:
+                        pass
+                if ref is not None:
+                    self._close_window(ref)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _reveal_askbar_preview_async(self, token):
+        def work():
+            time.sleep(0.08)
+            if (self.askbar_preview is None or
+                    self._askbar_preview_token != token or
+                    not self._askbar_preview_ready):
+                return
+            geom = self._askbar_preview_geometry
+            hwnd = _hwnd(T_ASKBAR_PREVIEW)
+            if not geom or not hwnd:
+                return
+            _allow_popup_activation(hwnd)
+            _place(hwnd, geom["x"], geom["y"], geom["w"], geom["h"],
+                   topmost=True, show=False)
+            _bring_front(hwnd)
+        threading.Thread(target=work, daemon=True).start()
+
+    def askbar_preview_ready(self, token=None):
+        try:
+            if self.askbar_preview is None:
+                return {"ok": False}
+            if token is not None and str(token) != str(self._askbar_preview_token):
+                return {"ok": False}
+            if self._askbar_preview_ready:
+                return {"ok": True}
+            geom = self._askbar_preview_geometry
+            hwnd = _hwnd(T_ASKBAR_PREVIEW)
+            if not geom or not hwnd:
+                return {"ok": False}
+            self._askbar_preview_ready = True
+            _place(hwnd, geom["off_x"], geom["off_y"], geom["w"], geom["h"],
+                   topmost=True, show=False)
+            self._reveal_askbar_preview_async(self._askbar_preview_token)
+            return {"ok": True}
+        except Exception:
+            self.log("准备显示截图预览失败：\n" + traceback.format_exc())
+            return {"ok": False}
 
     def askbar_open_preview(self):
         try:
@@ -1691,9 +1764,15 @@ class App:
                         pass
             preview = self.askbar_preview
             if preview is not None and not getattr(preview, "closed", False):
+                if self._askbar_preview_ready:
+                    geom = self._askbar_preview_geometry
+                    hwnd = _hwnd(T_ASKBAR_PREVIEW)
+                    if hwnd and geom:
+                        _place(hwnd, geom["x"], geom["y"], geom["w"], geom["h"],
+                               topmost=True, show=False)
+                    self._bring_front_async(T_ASKBAR_PREVIEW, delay=0.05)
                 if self.askbar is not None:
                     self.push(self.askbar, "__abPreview", True)
-                self._bring_front_async(T_ASKBAR_PREVIEW, delay=0.05)
                 return {"ok": True}
             plan = self._askbar_preview_plan()
             if plan is None:
@@ -1707,37 +1786,36 @@ class App:
                 wx, wy, ww, wh = 0, 0, sw or 1280, sh or 720
             px = wx + max(0, (ww - pw) // 2)
             py = wy + max(0, (wh - ph) // 2)
+            vx, vy, vw, _vh = _virtual_screen_rect()
+            scale = _system_scale() or 1.0
+            self._askbar_preview_token += 1
+            token = self._askbar_preview_token
+            self._askbar_preview_geometry = {
+                "x": int(px), "y": int(py), "w": int(pw), "h": int(ph),
+                "off_x": vx + vw + 1000, "off_y": vy,
+            }
+            self._askbar_preview_ready = False
             ref = self._create_window(
                 "askbar_preview", T_ASKBAR_PREVIEW, "askbar_preview.html",
                 wc.AskBarPreviewApi, width=lw, height=lh, hidden=False,
+                x=int(round((vx + vw + 1000) / scale)),
+                y=int(round(vy / scale)),
                 frameless=True, on_top=True, resizable=False, min_size=(1, 1),
-                focus=True, background="#000000")
+                focus=False, background="#000000")
             self.askbar_preview = ref
             self._apply_tool_window_async(T_ASKBAR_PREVIEW)
             hwnd = _hwnd(T_ASKBAR_PREVIEW)
             if hwnd:
-                _place(hwnd, px, py, pw, ph, topmost=True, show=False)
-            self._fit_popup_window_async(T_ASKBAR_PREVIEW, px, py, pw, ph)
+                _mark_tool_window(hwnd)
+                _place(hwnd, vx + vw + 1000, vy, pw, ph,
+                       topmost=True, show=False)
+            self._watch_askbar_preview_async(token)
             if self.askbar is not None:
                 self.push(self.askbar, "__abPreview", True)
             return {"ok": True}
         except Exception:
             self.log("打开截图预览失败：\n" + traceback.format_exc())
             return {"ok": False, "error": "打开截图预览失败"}
-
-    def _fit_popup_window_async(self, title, x, y, w, h, delay=0.12):
-        def work():
-            time.sleep(delay)
-            hwnd = _hwnd(title)
-            for _ in range(30):
-                if hwnd:
-                    break
-                time.sleep(0.05)
-                hwnd = _hwnd(title)
-            if hwnd:
-                _place(hwnd, x, y, w, h, topmost=True, show=False)
-                _bring_front(hwnd)
-        threading.Thread(target=work, daemon=True).start()
 
     def _askbar_menu_fields(self, kind):
         cfg = self.cfg
@@ -1887,6 +1965,9 @@ class App:
             if self.askbar_preview is not None:
                 preview = self.askbar_preview
                 self.askbar_preview = None
+                self._askbar_preview_geometry = None
+                self._askbar_preview_ready = False
+                self._askbar_preview_token += 1
                 if self.askbar is not None:
                     try:
                         self.push(self.askbar, "__abPreview", False)
@@ -3616,6 +3697,9 @@ class App:
             self._close_window(menu)
         preview = self.askbar_preview
         self.askbar_preview = None
+        self._askbar_preview_geometry = None
+        self._askbar_preview_ready = False
+        self._askbar_preview_token += 1
         if preview is not None:
             self._close_window(preview)
         for ref in list(self.pins):

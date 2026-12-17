@@ -701,6 +701,9 @@ class AskBarPreviewApi(BaseApi):
     def init(self):
         return self._app.askbar_preview_payload()
 
+    def ready(self, token=None):
+        return self._app.askbar_preview_ready(token)
+
 
 class AskBarMenuApi(BaseApi):
     def init(self):

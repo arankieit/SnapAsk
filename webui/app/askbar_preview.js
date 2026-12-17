@@ -4,7 +4,7 @@
   const img = document.getElementById('previewImage');
   const loading = document.getElementById('previewLoading');
   const hint = document.getElementById('previewHint');
-  const S = { booted: false, hintTimer: 0 };
+  const S = { booted: false, hintTimer: 0, token: null };
 
   function close() {
     try {
@@ -38,9 +38,30 @@
         close();
         return;
       }
-      img.src = data.image;
+      S.token = data.token ?? null;
+      const loaded = new Promise((resolve) => {
+        img.onload = resolve;
+        img.onerror = resolve;
+        img.src = data.image;
+      });
+      await loaded;
+      if (!img.naturalWidth) {
+        close();
+        return;
+      }
+      try {
+        await img.decode();
+      } catch (_) {
+        // 解码失败时交给 ready 前的绘制兜底
+      }
       img.hidden = false;
       if (loading) loading.hidden = true;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const ready = await window.Snap.call('ready', S.token);
+      if (!ready || !ready.ok) {
+        close();
+        return;
+      }
       S.hintTimer = window.setTimeout(() => {
         if (hint) hint.classList.add('hide');
       }, 2600);
