@@ -112,6 +112,11 @@ SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+GWL_STYLE = -16
+WS_THICKFRAME = 0x00040000
+WS_MAXIMIZEBOX = 0x00010000
+WS_MINIMIZEBOX = 0x00020000
+WS_CAPTION = 0x00C00000
 HWND_TOPMOST = wintypes.HWND(-1)
 
 
@@ -157,6 +162,25 @@ def _mark_tool_window(hwnd):
         ex = U.GetWindowLongW(hwnd, -20)
         ex = (ex & ~0x00040000) | 0x00000080
         U.SetWindowLongW(hwnd, -20, ex)
+        U.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    except Exception:
+        pass
+
+
+def _enable_resizable_frame(hwnd):
+    """pywebview 的无边框窗口会丢掉可调边框。
+
+    保留自绘标题栏的同时，把系统尺寸边框加回来，让鼠标可以拖边缘缩放。
+    """
+    try:
+        if not hwnd or not U.IsWindow(hwnd):
+            return
+        style = U.GetWindowLongW(hwnd, GWL_STYLE)
+        wanted = (style | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) & ~WS_CAPTION
+        if wanted == style:
+            return
+        U.SetWindowLongW(hwnd, GWL_STYLE, wanted)
         U.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
     except Exception:
@@ -398,7 +422,29 @@ class App:
                 win.events.closing += (lambda *a, k=kind: self._save_win_pos(k))
         except Exception:
             pass
+        if resizable and frameless:
+            try:
+                win.events.shown += (lambda *a, t=title: self._apply_resizable_frame(t))
+                win.events.maximized += (lambda *a, t=title: self._apply_resizable_frame(t))
+                win.events.restored += (lambda *a, t=title: self._apply_resizable_frame(t))
+            except Exception:
+                pass
+            self._apply_resizable_frame(title)
         return ref
+
+    def _apply_resizable_frame(self, title, attempt=0):
+        try:
+            hwnd = _hwnd(title)
+            if hwnd:
+                _enable_resizable_frame(hwnd)
+                return
+            if attempt < 12:
+                timer = threading.Timer(0.08, self._apply_resizable_frame,
+                                        args=(title, attempt + 1))
+                timer.daemon = True
+                timer.start()
+        except Exception:
+            pass
 
     def _on_window_closed(self, ref):
         try:
