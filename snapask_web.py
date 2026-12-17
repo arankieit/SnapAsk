@@ -78,6 +78,11 @@ U.GetWindowRect.restype = wintypes.BOOL
 U.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 U.ClientToScreen.restype = wintypes.BOOL
 try:
+    U.GetSystemMetrics.argtypes = [ctypes.c_int]
+    U.GetSystemMetrics.restype = ctypes.c_int
+except Exception:
+    pass
+try:
     U.IsZoomed.argtypes = [wintypes.HWND]
     U.IsZoomed.restype = wintypes.BOOL
 except Exception:
@@ -180,6 +185,30 @@ def _mark_tool_window(hwnd):
                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
     except Exception:
         pass
+
+
+def _allow_popup_activation(hwnd):
+    try:
+        ex = U.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF
+        U.SetWindowLongW(hwnd, -20, ex & ~0x08000000)
+        U.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0037)
+    except Exception:
+        pass
+
+
+def _virtual_screen_rect():
+    try:
+        x = int(U.GetSystemMetrics(76))
+        y = int(U.GetSystemMetrics(77))
+        w = int(U.GetSystemMetrics(78))
+        h = int(U.GetSystemMetrics(79))
+    except Exception:
+        x = y = w = h = 0
+    if w <= 0:
+        w = int(U.GetSystemMetrics(0) or 0) or 1280
+    if h <= 0:
+        h = int(U.GetSystemMetrics(1) or 0) or 720
+    return x, y, w, h
 
 
 def _colorref(color):
@@ -344,6 +373,9 @@ class App:
         self.askbar_menu = None
         self._askbar_menu_kind = None
         self._askbar_menu_data = None
+        self._askbar_menu_geometry = None
+        self._askbar_menu_token = 0
+        self._askbar_menu_ready = False
         self.askbar_page_ready = threading.Event()
         self.askbar_image_loaded = threading.Event()
         self.annotate_image_loaded = threading.Event()
@@ -554,6 +586,9 @@ class App:
                     self.askbar_menu = None
                     self._askbar_menu_kind = None
                     self._askbar_menu_data = None
+                    self._askbar_menu_geometry = None
+                    self._askbar_menu_ready = False
+                    self._askbar_menu_token += 1
                     if self.askbar is not None and not self.closing:
                         try:
                             self.push(self.askbar, "__abMenuClosed", menu_kind, "window")
@@ -1765,7 +1800,7 @@ class App:
         y = max(wy + margin, min(y, wy + wh - h - margin))
         return {
             "x": int(x), "y": int(y), "w": int(w), "h": int(h),
-            "w_css": w / scale, "h_css": h / scale,
+            "w_css": w / scale, "h_css": h / scale, "scale": scale,
         }
 
     def _close_askbar_menu_window(self):
@@ -1773,6 +1808,9 @@ class App:
         self.askbar_menu = None
         self._askbar_menu_kind = None
         self._askbar_menu_data = None
+        self._askbar_menu_geometry = None
+        self._askbar_menu_ready = False
+        self._askbar_menu_token += 1
         if ref is not None and not getattr(ref, "closed", False):
             self._close_window(ref)
         return ref
@@ -1782,6 +1820,63 @@ class App:
         if not data:
             return {"ok": False}
         return {"ok": True, **data}
+
+    def _watch_askbar_menu_async(self, token):
+        def work():
+            time.sleep(2.5)
+            if (self.askbar_menu is not None and
+                    self._askbar_menu_token == token and
+                    not self._askbar_menu_ready):
+                self.log("提问条菜单载入超时")
+                self.askbar_menu_dismiss("timeout", focus_askbar=False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _reveal_askbar_menu_async(self, token):
+        def work():
+            time.sleep(0.08)
+            if (self.askbar_menu is None or
+                    self._askbar_menu_token != token or
+                    not self._askbar_menu_ready):
+                return
+            layout = self._askbar_menu_geometry
+            hwnd = _hwnd(T_ASKBAR_MENU)
+            if not hwnd or not layout:
+                return
+            ab_hwnd = _hwnd(T_ASKBAR)
+            fg = U.GetForegroundWindow()
+            if not ab_hwnd or not self._askbar_visible:
+                self.askbar_menu_dismiss("outside", focus_askbar=False)
+                return
+            if fg and fg != ab_hwnd and fg != hwnd:
+                self.askbar_menu_dismiss("focus-lost", focus_askbar=False)
+                return
+            _allow_popup_activation(hwnd)
+            _place(hwnd, layout["x"], layout["y"], layout["w"], layout["h"],
+                   topmost=True, show=False)
+            _bring_front(hwnd)
+        threading.Thread(target=work, daemon=True).start()
+
+    def askbar_menu_ready(self, token=None):
+        try:
+            data = self._askbar_menu_data
+            if self.askbar_menu is None or not data:
+                return {"ok": False}
+            if token is not None and str(token) != str(data.get("token")):
+                return {"ok": False}
+            if self._askbar_menu_ready:
+                return {"ok": True}
+            layout = self._askbar_menu_geometry
+            hwnd = _hwnd(T_ASKBAR_MENU)
+            if not layout or not hwnd:
+                return {"ok": False}
+            self._askbar_menu_ready = True
+            _place(hwnd, layout["off_x"], layout["off_y"],
+                   layout["w"], layout["h"], topmost=True, show=False)
+            self._reveal_askbar_menu_async(self._askbar_menu_token)
+            return {"ok": True}
+        except Exception:
+            self.log("准备显示提问条菜单失败：\n" + traceback.format_exc())
+            return {"ok": False}
 
     def askbar_open_menu(self, kind, anchor=None):
         try:
@@ -1802,30 +1897,49 @@ class App:
             existing = self.askbar_menu
             if existing is not None and not getattr(existing, "closed", False):
                 if self._askbar_menu_kind == kind:
-                    self._bring_front_async(T_ASKBAR_MENU, delay=0.04)
+                    if self._askbar_menu_ready:
+                        hwnd = _hwnd(T_ASKBAR_MENU)
+                        layout = self._askbar_menu_geometry
+                        if hwnd and layout:
+                            _allow_popup_activation(hwnd)
+                            _place(hwnd, layout["x"], layout["y"],
+                                   layout["w"], layout["h"], topmost=True, show=False)
+                            _bring_front_async(T_ASKBAR_MENU, delay=0.04)
                     return {"ok": True}
                 self._close_askbar_menu_window()
             layout = self._askbar_menu_layout(fields, anchor)
             if layout is None:
                 return {"ok": False, "error": "无法定位菜单"}
+            vx, vy, vw, _vh = _virtual_screen_rect()
+            layout["off_x"] = vx + vw + 1000
+            layout["off_y"] = vy
+            self._askbar_menu_token += 1
+            token = self._askbar_menu_token
+            fields = dict(fields)
+            fields["token"] = token
             self._askbar_menu_kind = kind
             self._askbar_menu_data = fields
+            self._askbar_menu_geometry = layout
+            self._askbar_menu_ready = False
+            scale = layout.get("scale") or 1.0
             ref = self._create_window(
                 "askbar_menu", T_ASKBAR_MENU, "askbar_menu.html",
                 wc.AskBarMenuApi,
                 width=max(1, int(round(layout["w_css"]))),
                 height=max(1, int(round(layout["h_css"]))),
+                x=int(round(layout["off_x"] / scale)),
+                y=int(round(layout["off_y"] / scale)),
                 hidden=False, frameless=True, on_top=True, resizable=False,
-                min_size=(1, 1), focus=True, background=self._bg())
+                min_size=(1, 1), focus=False, background=self._bg())
             self.askbar_menu = ref
             self._apply_tool_window_async(T_ASKBAR_MENU)
             hwnd = _hwnd(T_ASKBAR_MENU)
             if hwnd:
-                _place(hwnd, layout["x"], layout["y"], layout["w"], layout["h"],
+                _mark_tool_window(hwnd)
+                _place(hwnd, layout["off_x"], layout["off_y"],
+                       layout["w"], layout["h"],
                        topmost=True, show=False)
-            self._fit_popup_window_async(
-                T_ASKBAR_MENU, layout["x"], layout["y"],
-                layout["w"], layout["h"], delay=0.08)
+            self._watch_askbar_menu_async(token)
             return {"ok": True}
         except Exception:
             self.log("打开提问条菜单失败：\n" + traceback.format_exc())
@@ -3495,6 +3609,9 @@ class App:
         self.askbar_menu = None
         self._askbar_menu_kind = None
         self._askbar_menu_data = None
+        self._askbar_menu_geometry = None
+        self._askbar_menu_ready = False
+        self._askbar_menu_token += 1
         if menu is not None:
             self._close_window(menu)
         preview = self.askbar_preview

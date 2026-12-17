@@ -3,7 +3,15 @@
   'use strict';
   const head = document.getElementById('menuHead');
   const list = document.getElementById('menuList');
-  const S = { booted: false, kind: '', options: [], value: null, closing: false };
+  const S = {
+    booted: false,
+    kind: '',
+    options: [],
+    value: null,
+    token: null,
+    ready: false,
+    closing: false,
+  };
 
   async function call(name, ...args) {
     return window.Snap.call(name, ...args);
@@ -35,7 +43,14 @@
   }
 
   function bind() {
-    window.addEventListener('blur', () => dismiss('blur'));
+    window.addEventListener('blur', () => {
+      if (S.ready) dismiss('blur');
+    });
+    window.addEventListener('focus', () => {
+      const selected = list.querySelector('.select-option.selected')
+        || list.querySelector('.select-option');
+      if (selected) selected.focus({ preventScroll: true });
+    });
     document.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('keydown', (e) => {
       const buttons = optionButtons();
@@ -64,6 +79,7 @@
     S.kind = data.kind || '';
     S.options = Array.isArray(data.options) ? data.options : [];
     S.value = data.value ?? null;
+    S.token = data.token ?? null;
     head.textContent = data.title || '';
     list.setAttribute('aria-label', data.title || '选项');
     list.innerHTML = '';
@@ -105,6 +121,12 @@
     }
     render(data);
     bind();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await call('ready', S.token);
+    S.ready = true;
+    const selected = list.querySelector('.select-option.selected')
+      || list.querySelector('.select-option');
+    if (selected) selected.focus({ preventScroll: true });
   }
 
   window.addEventListener('pywebviewready', boot);

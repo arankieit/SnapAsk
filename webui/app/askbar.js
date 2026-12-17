@@ -581,6 +581,15 @@
       });
     }
 
+    document.addEventListener('pointerdown', (e) => {
+      if (!S.popover) return;
+      const f = fieldFor(S.popover);
+      const target = e.target;
+      if (f && f.button && target && target.closest &&
+          target.closest('.mini-field') === f.button) return;
+      closeSelectMenu({ reason: 'outside' });
+    }, true);
+
     personaSel.addEventListener('change', async () => {
       const res = await call('set_persona', personaSel.value);
       if (res && res.persona) personaSel.value = res.persona;

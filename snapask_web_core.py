@@ -706,6 +706,9 @@ class AskBarMenuApi(BaseApi):
     def init(self):
         return self._app.askbar_menu_payload()
 
+    def ready(self, token=None):
+        return self._app.askbar_menu_ready(token)
+
     def choose(self, kind, value):
         return self._app.askbar_menu_choose(str(kind or ""), str(value or ""))
 
