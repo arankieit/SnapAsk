@@ -21,6 +21,7 @@
     <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l4.2-1.1L19 8.1l-3.1-3.1L5.1 15.8z"/><path d="M14.5 6.5l3 3"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9.2 3.5h5.6l-.7 5.3 3.1 3.2v1.4h-4.8v6.2l-.4 1-0.4-1v-6.2H6.8V12l3.1-3.2z"/></symbol>
     <symbol id="i-longshot" viewBox="0 0 24 24"><rect x="5.8" y="3.5" width="12.4" height="13.5" rx="1.8"/><path d="M9 7.2h6M9 10.2h4"/><path d="M12 14.8v5.4M9.5 17.5L12 20.1l2.5-2.6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.3 4.2L19 7.4"/></symbol>
   </svg>
 
   <div id="bar">
@@ -61,14 +62,18 @@
         </div>
         <div class="tool-row">
           <div class="tool-group prefs">
-            <label class="mini-field" title="人格">
+            <button class="mini-field" id="personaField" type="button" title="人格"
+                    aria-haspopup="listbox" aria-controls="selectPopList" aria-expanded="false" disabled>
               <span class="mini-label">人格</span>
-              <select id="persona" title="人格" aria-label="人格"></select>
-            </label>
-            <label class="mini-field" title="翻译目标语言">
+              <span class="mini-value" id="personaText"></span>
+            </button>
+            <select id="persona" title="人格" aria-label="人格" hidden disabled></select>
+            <button class="mini-field" id="targetField" type="button" title="翻译目标语言"
+                    aria-haspopup="listbox" aria-controls="selectPopList" aria-expanded="false" disabled>
               <span class="mini-label">译至</span>
-              <select id="target" title="翻译目标语言" aria-label="翻译目标语言"></select>
-            </label>
+              <span class="mini-value" id="targetText"></span>
+            </button>
+            <select id="target" title="翻译目标语言" aria-label="翻译目标语言" hidden disabled></select>
           </div>
           <span class="tool-sep" aria-hidden="true"></span>
           <div class="tool-group actions">
@@ -93,6 +98,10 @@
     </div>
 
     <div class="panel" id="panel" hidden></div>
+    <div class="select-pop" id="selectPop" hidden>
+      <div class="select-pop-head" id="selectPopHead"></div>
+      <div class="select-pop-list" id="selectPopList" role="listbox" aria-label="选项"></div>
+    </div>
   </div>
 
   <div class="toast" id="toast" role="status"></div>
