@@ -125,8 +125,6 @@ button, input { font-size: inherit; }
 .icon-btn.small { width: 27px; height: 27px; border-radius: 8px; }
 .icon-btn.small .icon { width: 14px; height: 14px; }
 #btnClose:hover { background: #e5484d; color: #fff; }
-html[data-theme="light"] #btnTheme .icon-sun { display: none; }
-html[data-theme="dark"] #btnTheme .icon-moon { display: none; }
 
 /* ---------------- 工具条 ---------------- */
 .toolbar {

@@ -46,8 +46,6 @@
   function applyTheme(theme) {
     if (theme !== 'dark' && theme !== 'light') return;
     document.documentElement.dataset.theme = theme;
-    const btn = document.getElementById('btnTheme');
-    if (btn) btn.title = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
   }
 
   function applyScale(scale) {

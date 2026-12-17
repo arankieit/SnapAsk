@@ -286,7 +286,6 @@
   window.__setTheme = (theme) => {
     if (theme !== 'dark' && theme !== 'light') return;
     root.dataset.theme = theme;
-    $('#btnTheme').title = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
     refreshSettingsMeshColors();
     notifySettingsFrame({ type: 'snapask-settings-theme', theme });
   };
@@ -1198,11 +1197,6 @@
       call('toggle_maximize');
     });
   }
-  $('#btnTheme').addEventListener('click', async () => {
-    const theme = await call('toggle_theme');
-    if (typeof theme === 'string') window.__setTheme(theme);
-  });
-
   // 键盘快捷键
   document.addEventListener('keydown', (e) => {
     if (!settingsLayer.hidden) {
