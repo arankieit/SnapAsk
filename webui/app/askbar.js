@@ -6,6 +6,7 @@
   const q = $('q');
   const btnAsk = $('btnAsk');
   const presetsEl = $('presets');
+  const presetsRow = $('presetsRow');
   const personaSel = $('persona');
   const targetSel = $('target');
   const panel = $('panel');
@@ -117,6 +118,7 @@
     panel.hidden = true;
     panel.innerHTML = '';
     S.panelKind = null;
+    syncToolActive();
     resizeWindow();
   }
 
@@ -125,7 +127,18 @@
     panel.appendChild(node);
     panel.hidden = false;
     S.panelKind = kind;
+    syncToolActive();
     resizeWindow();
+  }
+
+  function syncToolActive() {
+    const active = S.panelKind === 'translate' ? 'btnTranslate'
+      : (S.panelKind === 'ocr' ? 'btnOcr'
+        : (S.panelKind === 'longshot' ? 'btnLongshot' : ''));
+    for (const id of ['btnTranslate', 'btnOcr', 'btnLongshot']) {
+      const btn = $(id);
+      if (btn) btn.classList.toggle('active', id === active);
+    }
   }
 
   function footerActions(extra) {
@@ -303,6 +316,7 @@
     if (!S.st) {
       q.disabled = true;
       btnAsk.disabled = true;
+      if (presetsRow) presetsRow.hidden = true;
       return;
     }
     const mode = st.mode || 'image';
@@ -325,6 +339,7 @@
       });
       presetsEl.appendChild(btn);
     }
+    if (presetsRow) presetsRow.hidden = presetsEl.childElementCount === 0;
 
     // 人格 / 译文语言
     personaSel.innerHTML = '';
