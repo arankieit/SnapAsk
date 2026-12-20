@@ -12,6 +12,7 @@
   const statusText = $('#statusText');
   const btnSend = $('#btnSend');
   const input = $('#input');
+  const setFlowBusy = window.attachPromptFlow(input);
   const thumbsEl = $('#thumbs');
   const quoteBar = $('#quoteBar');
   const quoteText = $('#quoteText');
@@ -44,6 +45,7 @@
 
   const state = {
     doc: '',
+    turns: [{start:0, body:0}],
     busy: false,
     started: false,
     booted: false,
@@ -57,6 +59,7 @@
     startedAt: 0,
     renderQueued: false,
     pendingConfirm: null,
+    sending: false,
     error: null,
     autoFit: false,
     fitTimer: null,
@@ -105,33 +108,215 @@
     })[c]);
   }
 
-  function highlightCode() {
+  function highlightCode(section) {
     if (!window.hljs) return;
-    answer.querySelectorAll('pre code').forEach((el) => {
+    section.querySelectorAll('pre code').forEach((el) => {
       try { window.hljs.highlightElement(el); } catch (e) { /* ignore */ }
     });
   }
 
-  function decorateCodeBlocks() {
-    answer.querySelectorAll('pre').forEach((pre) => {
+  function autoGrow() {
+    input.style.height = '0px';
+    input.style.height = Math.min(126, Math.max(21, input.scrollHeight)) + 'px';
+  }
+  input.addEventListener('input', autoGrow);
+  let inputWidth;
+  new ResizeObserver(([entry]) => {
+    if (inputWidth === entry.contentRect.width) return;
+    inputWidth = entry.contentRect.width;
+    autoGrow();
+  }).observe(input.parentElement);
+
+  function toolButton(parent, label, handler) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', handler);
+    parent.append(button);
+    return button;
+  }
+
+  function blockHeader(node, kind, caption) {
+    const shell = document.createElement('div');
+    shell.className = kind;
+    const tools = document.createElement('div');
+    tools.className = 'block-tools';
+    const title = document.createElement('span');
+    title.textContent = caption;
+    tools.append(title);
+    node.replaceWith(shell);
+    shell.append(tools, node);
+    return tools;
+  }
+
+  function decorateCodeBlocks(section) {
+    for (const pre of section.querySelectorAll('pre')) {
       const code = pre.querySelector('code');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'copy-btn';
-      btn.title = '复制代码';
-      btn.dataset.code = code ? code.textContent : pre.textContent;
-      btn.innerHTML =
-        '<svg viewBox="0 0 24 24" class="icon icon-copy"><use href="#i-copy"></use></svg>' +
-        '<svg viewBox="0 0 24 24" class="icon icon-check"><use href="#i-check"></use></svg>';
-      pre.appendChild(btn);
+      if (!code) continue;
+      const raw = code.textContent.replace(/\n$/, '');
+      const lang = code.className.match(/language-([\w#+.-]+)/)?.[1] || '代码';
+      const tools = blockHeader(pre, 'snippet', lang);
+      const gutter = document.createElement('span');
+      gutter.className = 'gutter';
+      gutter.setAttribute('aria-hidden','true');
+      gutter.textContent = raw.split('\n').map((_,i)=>i+1).join('\n');
+      pre.prepend(gutter);
+      const fold = toolButton(tools, '折叠', () => {
+        pre.hidden = !pre.hidden;
+        fold.textContent = pre.hidden ? '展开' : '折叠';
+        fold.setAttribute('aria-expanded',String(!pre.hidden));
+      });
+      const copy = toolButton(tools, '复制', async () => {
+        if (await copyWithToast(raw,'已复制代码')) {
+          copy.textContent='已复制';
+          setTimeout(()=>{ copy.textContent='复制'; },1200);
+        }
+      });
+    }
+    for (const table of section.querySelectorAll('table')) {
+      const tools = blockHeader(table, 'data-grid', '表格');
+      const scroll = document.createElement('div');
+      scroll.className = 'grid-scroll';
+      table.replaceWith(scroll);
+      scroll.append(table);
+      const rows = () => Array.from(table.rows, row => Array.from(row.cells, cell=>cell.innerText));
+      toolButton(tools, '复制表格', ()=>copyWithToast(rows().map(r=>r.join('\t')).join('\n'),'已复制表格'));
+      toolButton(tools, '导出 CSV', async ()=>{
+        const res = await call('export_table', rows());
+        showToast(res?.message || '导出失败',!res?.ok);
+      });
+    }
+  }
+
+  function addReplyTools(section, markdown, latest) {
+    const tools = document.createElement('div');
+    tools.className='reply-tools';
+    section.append(tools);
+    toolButton(tools,'复制',()=>copyWithToast(plainAnswer(markdown),'已复制回答'));
+    toolButton(tools,'朗读', async ()=>{
+      const on=await call('speak',markdown);
+      if (typeof on==='boolean') window.__rsSpeak(on);
+      else showToast(on?.message || '朗读失败', true);
     });
+    toolButton(tools,'导出',async ()=>{
+      const res=await call('export_reply', markdown);
+      showToast(res?.message || '导出失败', !res?.ok);
+    });
+    if (latest && !state.error) toolButton(tools,'重新生成',()=>btnRetry.click());
+  }
+
+  // Tokenize math before Markdown consumes TeX escapes. Code spans and fences stay literal.
+  if (window.marked && window.katex) {
+    for (const block of [true,false]) {
+      const pattern = block ? /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])/
+        : /^(?:\$(?!\s|\$)((?:\\.|[^\n$\\])+?)\$(?!\d)|\\\((.+?)\\\))/;
+      const name = block ? 'displayMath' : 'inlineMath';
+      marked.use({extensions:[{
+        name, level:block?'block':'inline',
+        start(src) { return src.search(block ? /\$\$|\\\[/ : /\$|\\\(/); },
+        tokenizer(src) {
+          const match=src.match(pattern);
+          if (match) return {type:name,raw:match[0],text:match[1]||match[2]};
+        },
+        renderer(token) {
+          return katex.renderToString(token.text,{displayMode:block,throwOnError:false,trust:false,maxSize:15,output:'html'});
+        }
+      }]});
+    }
+  }
+
+  function parseReply(section, source) {
+    try {
+      section.innerHTML=DOMPurify.sanitize(marked.parse(source),{
+        USE_PROFILES:{html:true,svg:true},FORBID_TAGS:['style','form','button','iframe'],SANITIZE_NAMED_PROPS:true
+      });
+    } catch {
+      section.textContent=source;
+    }
+  }
+
+  // Keep finished top-level blocks mounted. Reparse the whole reply on
+  // completion so late reference definitions and list continuations resolve.
+  function updateStream(section, source) {
+    if (!section.stream || !source.startsWith(section.stream.prefix)) {
+      section.replaceChildren();
+      section.stream = {prefix:'', count:0, lastBreak:-1};
+    }
+    const cache = section.stream;
+    while (section.childNodes.length > cache.count) section.lastChild.remove();
+    const fragment = document.createElement('div');
+    const split = source.lastIndexOf('\n\n', source.length - 3);
+    if (split > cache.lastBreak && !source.includes('\r')) {
+      cache.lastBreak = split;
+      let boundary = 0;
+      try {
+        let offset = 0;
+        for (const token of marked.lexer(source)) {
+          if (!source.startsWith(token.raw, offset)) break;
+          offset += token.raw.length;
+          if (offset < source.length && source.slice(offset-2, offset) === '\n\n') boundary = offset;
+        }
+      } catch { /* Incomplete Markdown can stay in the live block. */ }
+      if (boundary > cache.prefix.length) {
+        parseReply(fragment, source.slice(cache.prefix.length, boundary));
+        decorateCodeBlocks(fragment);
+        section.append(...fragment.childNodes);
+        cache.prefix = source.slice(0, boundary);
+        cache.count = section.childNodes.length;
+      }
+    }
+    parseReply(fragment, source.slice(cache.prefix.length));
+    decorateCodeBlocks(fragment);
+    section.append(...fragment.childNodes);
+  }
+
+  function renderReplies(final) {
+    // Reuse completed messages, including their collapsed blocks and scroll positions.
+    answer.querySelector(':scope > .caret')?.remove();
+    while (answer.children.length > state.turns.length) answer.lastElementChild.remove();
+    for (const [i, turn] of state.turns.entries()) {
+      const latest = i === state.turns.length - 1;
+      const complete = !latest || final;
+      const old = answer.children[i];
+      if (old && old.turn === turn && old.complete && !latest && !old.latest) continue;
+      const end = state.turns[i+1]?.start ?? state.doc.length;
+      const section = document.createElement('section');
+      section.turn = turn;
+      section.complete = complete;
+      section.latest = latest;
+      const source = state.doc.slice(turn.start, end);
+      const body = state.doc.slice(turn.body, end);
+      if (!complete && !state.search.query) {
+        const live = old?.turn === turn && old.stream ? old : section;
+        updateStream(live, source);
+        if (live === old) continue;
+      } else {
+        parseReply(section, source);
+      }
+      if (complete) highlightCode(section);
+      if (complete || state.search.query) decorateCodeBlocks(section);
+      if (complete && body.trim()) addReplyTools(section,body,latest);
+      if (old) old.replaceWith(section);
+      else answer.append(section);
+    }
+    if (state.busy && state.fresh && root.dataset.motion==='on') {
+      const node=answer.lastElementChild?.lastElementChild?.lastChild;
+      if (node?.nodeType===Node.TEXT_NODE && !node.parentElement.closest('pre,code,.katex')) {
+        const tail=node.splitText(Math.max(0,node.length-state.fresh));
+        const span=document.createElement('span');
+        span.className='fresh-chunk';
+        tail.replaceWith(span);
+        span.append(tail);
+      }
+    }
+    state.fresh=0;
   }
 
   function appendCaret() {
     const caret = document.createElement('span');
     caret.className = 'caret';
     caret.setAttribute('aria-hidden', 'true');
-    const last = answer.lastElementChild;
+    const last = answer.lastElementChild?.lastElementChild;
     if (last && /^(P|LI|H1|H2|H3|H4|BLOCKQUOTE|TD|TH)$/.test(last.tagName)) {
       last.appendChild(caret);
     } else {
@@ -140,19 +325,13 @@
   }
 
   function render(final = false) {
-    let html;
-    try {
-      html = window.marked ? window.marked.parse(state.doc) : escapeHtml(state.doc).replace(/\n/g, '<br>');
-    } catch (e) {
-      html = escapeHtml(state.doc).replace(/\n/g, '<br>');
-    }
-    answer.innerHTML = html;
-    if (final) highlightCode();
-    decorateCodeBlocks();
+    state.renderQueued = false;
+    final = final || !state.busy;
+    renderReplies(final);
     if (state.busy) appendCaret();
-    if (state.follow) content.scrollTop = content.scrollHeight;
+    if (state.follow) content.scrollTo({top:content.scrollHeight, behavior:'instant'});
     updateBottomButton();
-    if (state.search.open && state.search.query) applySearchHighlights(false);
+    if (state.search.open && state.search.query) applySearchHighlights(false, state.search.index);
     if (state.busy) scheduleLiveFit();
   }
 
@@ -160,8 +339,7 @@
     if (state.renderQueued) return;
     state.renderQueued = true;
     requestAnimationFrame(() => {
-      state.renderQueued = false;
-      render(false);
+      if (state.renderQueued) render(false);
     });
   }
 
@@ -188,8 +366,16 @@
     state.error = null;
     state.follow = true;
     hideError();
-    if (meta.marker) {
+    if (typeof meta.doc === "string") state.doc = meta.doc;
+    else if (meta.marker) {
       state.doc += meta.marker;
+    }
+    if (meta.marker) {
+      const start = state.doc.length - meta.marker.length;
+      state.turns = state.turns.filter(turn => turn.start < start);
+      state.turns.push({start,body:state.doc.length});
+    } else if (typeof meta.doc === 'string' && !meta.doc) {
+      state.turns = [{start:0, body:0}];
     }
     state.startedAt = performance.now();
     updateStatus('busy');
@@ -212,6 +398,7 @@
 
   window.__rsDelta = (chunk) => {
     if (typeof chunk !== 'string' || !chunk) return;
+    state.fresh = (state.fresh || 0) + chunk.length;
     state.doc += chunk;
     scheduleRender();
   };
@@ -221,9 +408,8 @@
     stopClock();
     updateSendButton();
     updatePlaceholder();
-    state.follow = true;
     render(true);
-    content.scrollTop = content.scrollHeight;
+    if (state.follow) content.scrollTo({top:content.scrollHeight, behavior:'instant'});
     updateBottomButton();
     state.error = null;
     hideError();
@@ -239,12 +425,15 @@
   window.__rsError = (meta = {}) => {
     state.busy = false;
     stopClock();
-    if (typeof meta.doc === 'string') state.doc = meta.doc;
+    if (typeof meta.doc === 'string') {
+      state.doc = meta.doc;
+      state.turns = state.turns.filter((turn,i)=>!i || turn.body<=state.doc.length);
+    }
     updateSendButton();
     updatePlaceholder();
+    state.error = meta;
     render(true);
     setStatus('出错', 'err');
-    state.error = meta;
     showError(meta);
     scheduleFinalFit();
     finishStatusWave();
@@ -342,6 +531,7 @@
   }
 
   function updateSendButton() {
+    setFlowBusy(state.busy);
     btnSend.classList.toggle('streaming', state.busy);
     btnSend.title = state.busy ? '停止生成' : '发送（Enter）';
   }
@@ -363,6 +553,7 @@
   function renderThumbs() {
     thumbsEl.innerHTML = '';
     const list = state.thumbs;
+    if (!list.length) window.__resetTint();
     const start = Math.max(0, list.length - 3);
     if (start > 0) {
       const more = document.createElement('span');
@@ -373,12 +564,21 @@
     for (const t of list.slice(start)) {
       const box = document.createElement('div');
       box.className = 'thumb' + (t.pending ? ' pending' : '');
-      box.title = '当前截图';
+      const preview = document.createElement('button');
+      preview.type = 'button';
+      preview.className = 'thumb-preview';
+      preview.title = '放大截图';
+      preview.setAttribute('aria-label', '放大截图');
+      preview.addEventListener('click', async () => {
+        const res = await call('preview_image', t.index);
+        if (!res || !res.ok) showToast((res && res.error) || '打开截图预览失败', true);
+      });
       const img = document.createElement('img');
       img.src = t.src || '';
       img.alt = '';
       img.draggable = false;
-      box.appendChild(img);
+      preview.appendChild(img);
+      box.appendChild(preview);
       if (t.pending) {
         const dot = document.createElement('span');
         dot.className = 'dot';
@@ -417,11 +617,16 @@
   }
 
   btnRetry.addEventListener('click', async () => {
-    if (state.busy) return;
+    if (state.busy || state.sending) return;
     hideError();
     state.follow = true;
-    const res = await call('retry');
-    if (res && res.error) showToast(res.error, true);
+    state.sending = true;
+    try {
+      const res = await call('retry');
+      if (!res?.ok) showToast(res?.error || '重试失败', true);
+    } finally {
+      state.sending = false;
+    }
   });
   btnNeedKey.addEventListener('click', () => openSettingsDrawer('account'));
   $('#btnErrorClose').addEventListener('click', hideError);
@@ -433,8 +638,9 @@
     quoteBar.hidden = true;
   }
 
-  function openConfirm(hits, q, quote) {
-    state.pendingConfirm = { q, quote };
+  function openConfirm(hits, draft) {
+    state.pendingConfirm = draft;
+    $('#window').inert = true;
     modalText.textContent =
       '这段内容里好像有：' + hits.join('、') +
       '\n\n仍要发送给模型吗？';
@@ -445,60 +651,60 @@
   function closeConfirm() {
     modalScrim.hidden = true;
     state.pendingConfirm = null;
+    $('#window').inert = false;
+    input.focus();
   }
 
   $('#modalCancel').addEventListener('click', closeConfirm);
   modalScrim.addEventListener('click', (e) => {
     if (e.target === modalScrim) closeConfirm();
   });
-  $('#modalOk').addEventListener('click', async () => {
+  $('#modalOk').addEventListener('click', () => {
     const pending = state.pendingConfirm;
     closeConfirm();
-    if (!pending) return;
-    state.follow = true;
-    const res = await call('send', pending.q, pending.quote, true);
-    if (res && res.ok) {
-      input.value = '';
-      clearQuote();
-    } else if (res && res.error) {
-      showToast(res.error, true);
-    }
+    if (pending) sendDraft(pending, true);
   });
 
-  async function submit(force = false) {
-    if (!state.ready) return;
+  async function sendDraft(draft, force) {
+    if (state.sending || state.busy) return;
+    state.sending = true;
+    state.follow = true;
+    hideError();
+    try {
+      const res = await call('send', draft.text.trim(), draft.quote, force);
+      if (res && res.confirm && Array.isArray(res.confirm.hits)) {
+        openConfirm(res.confirm.hits, draft);
+      } else if (res && res.ok) {
+        // The bridge can return after the user has started the next question.
+        if (input.value === draft.text) { input.value = ''; autoGrow(); }
+        if (state.quote === draft.quote) clearQuote();
+      } else {
+        showToast((res && res.error) || '发送失败，请重试', true);
+      }
+    } finally {
+      state.sending = false;
+    }
+  }
+
+  function submit() {
+    if (!state.ready || state.pendingConfirm) return;
     if (state.busy) {
-      await call('stop');
+      call('stop');
       return;
     }
-    const q = input.value.trim();
-    const quote = state.quote;
-    if (!q && !quote && !hasPending()) {
+    if (!input.value.trim() && !state.quote && !hasPending()) {
       showToast('先输入问题');
       input.focus();
       return;
     }
-    hideError();
-    state.follow = true;
-    const res = await call('send', q, quote, !!force);
-    if (!res) return;
-    if (res.confirm && Array.isArray(res.confirm.hits)) {
-      openConfirm(res.confirm.hits, q, quote);
-      return;
-    }
-    if (res.ok) {
-      input.value = '';
-      clearQuote();
-    } else if (res.error) {
-      showToast(res.error, true);
-    }
+    sendDraft({ text: input.value, quote: state.quote }, false);
   }
 
-  btnSend.addEventListener('click', () => submit(false));
+  btnSend.addEventListener('click', submit);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!state.busy) submit(false);
+      if (!state.busy && !e.repeat) submit();
     }
   });
 
@@ -572,8 +778,7 @@
 
   $('#selCopy').addEventListener('click', async () => {
     if (!state.selText) return;
-    await call('copy_text', state.selText);
-    showToast('已复制选中文字');
+    if (!await copyWithToast(state.selText, '已复制选中文字')) return;
     hideSelbar();
   });
 
@@ -1041,7 +1246,7 @@
     updateFindCount();
   }
 
-  function applySearchHighlights(scroll) {
+  function applySearchHighlights(scroll, index = 0) {
     clearSearchHighlights();
     const q = state.search.query;
     const hits = [];
@@ -1051,7 +1256,7 @@
         acceptNode(node) {
           const parent = node.parentElement;
           if (!parent) return NodeFilter.FILTER_REJECT;
-          if (parent.closest('.copy-btn, .caret')) return NodeFilter.FILTER_REJECT;
+          if (parent.closest('.block-tools, .reply-tools, .gutter, .caret, .katex')) return NodeFilter.FILTER_REJECT;
           if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
           return NodeFilter.FILTER_ACCEPT;
         },
@@ -1081,7 +1286,7 @@
     }
     state.search.hits = hits;
     state.search.index = hits.length ? 0 : -1;
-    if (hits.length) markSearchIndex(0, !!scroll);
+    if (hits.length) markSearchIndex(Math.max(0, Math.min(index, hits.length - 1)), !!scroll);
     else updateFindCount();
   }
 
@@ -1199,24 +1404,6 @@
   });
 
   // ---------------- 代码复制 / 工具栏 ----------------
-  answer.addEventListener('click', async (e) => {
-    const btn = e.target.closest('.copy-btn');
-    if (!btn) return;
-    const ok = await call('copy_text', btn.dataset.code || '');
-    if (ok === false || ok == null) {
-      showToast('复制失败', true);
-      return;
-    }
-    btn.classList.add('copied');
-    btn.title = '已复制';
-    clearTimeout(btn._resetTimer);
-    btn._resetTimer = setTimeout(() => {
-      btn.classList.remove('copied');
-      btn.title = '复制代码';
-    }, 1100);
-    showToast('已复制代码');
-  });
-
   function plainAnswer(md) {
     const lines = [];
     let inCode = false;
@@ -1240,14 +1427,19 @@
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
+  async function copyWithToast(text, message) {
+    const ok = await call('copy_text', text);
+    showToast(ok ? message : '复制失败，请重试', !ok);
+    return ok;
+  }
+
   async function copyAllPlain() {
     if (!state.doc) {
       showToast('还没有内容');
       return;
     }
     const text = plainAnswer(state.doc);
-    await call('copy_text', text);
-    showToast(`已复制全文 · ${text.length} 字`);
+    await copyWithToast(text, `已复制全文 · ${text.length} 字`);
   }
 
   async function copyAllCode() {
@@ -1263,8 +1455,7 @@
       return;
     }
     const text = blocks.join('\n\n');
-    await call('copy_text', text);
-    showToast(`已复制 ${blocks.length} 段代码 · ${text.length} 字`);
+    await copyWithToast(text, `已复制 ${blocks.length} 段代码 · ${text.length} 字`);
   }
 
   $('#btnCopyAll').addEventListener('click', () => copyAllPlain());
@@ -1327,7 +1518,7 @@
   // ---------------- 窗口按钮 ----------------
   $('#btnMin').addEventListener('click', () => call('minimize'));
   $('#btnMax').addEventListener('click', () => call('toggle_maximize'));
-  $('#btnClose').addEventListener('click', () => call('close'));
+  $('#btnClose').addEventListener('click', () => window.closeWithMotion(() => call('close')));
   const titlebarEl = document.querySelector('.titlebar');
   if (titlebarEl) {
     titlebarEl.addEventListener('dblclick', (e) => {
@@ -1337,6 +1528,11 @@
   }
   // 键盘快捷键
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (state.pendingConfirm) {
+      if (e.key === 'Escape') closeConfirm();
+      return;
+    }
     if (!achvLayer.hidden) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1353,10 +1549,6 @@
     }
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
-      if (!modalScrim.hidden) {
-        closeConfirm();
-        return;
-      }
       if (!ctxMenu.hidden) {
         hideCtxMenu();
         return;
@@ -1373,7 +1565,7 @@
         hideSelbar();
         return;
       }
-      call('close');
+      window.closeWithMotion(() => call('close'));
       return;
     }
     if (!mod) {
@@ -1445,6 +1637,7 @@
     state.booted = true;
     const appearance = await call('appearance');
     applyAppearance(appearance);
+    window.__visual(appearance);
     const info = await call('init');
     if (info) applyInit(info);
     state.ready = true;

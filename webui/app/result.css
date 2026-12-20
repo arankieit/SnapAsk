@@ -375,6 +375,7 @@ html[data-theme="dark"] .thumb {
 }
 html[data-theme="dark"] .thumb-lines { background: repeating-linear-gradient(to bottom, rgba(255,255,255,.5) 0 2px, transparent 2px 6px); }
 .input-wrap {
+  position: relative;
   flex: 1; min-width: 0; height: 40px;
   display: flex; align-items: center;
   background: var(--panel2);
@@ -646,7 +647,7 @@ html[data-motion="off"] *::after {
 }
 .thumb.pending { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .thumb .thumb-x {
-  position: absolute; top: -5px; right: -5px;
+  position: absolute; top: 1px; right: 1px;
   width: 16px; height: 16px;
   display: inline-flex; align-items: center; justify-content: center;
   padding: 0; border: 1px solid var(--border); border-radius: 50%;
@@ -655,7 +656,8 @@ html[data-motion="off"] *::after {
   transition: opacity .14s ease, background-color .14s ease, color .14s ease;
 }
 .thumb .thumb-x .icon { width: 10px; height: 10px; }
-.thumb:hover .thumb-x { opacity: 1; }
+.thumb:hover .thumb-x,
+.thumb .thumb-x:focus-visible { opacity: 1; }
 .thumb .thumb-x:hover { background: var(--err); border-color: var(--err); color: #fff; }
 .thumb .dot {
   position: absolute; right: 2px; bottom: 2px;
@@ -978,3 +980,7 @@ html[data-theme="dark"][data-motion="on"] .settings-drawer.mesh-on .settings-vei
 }
 .export-menu button:hover:not(:disabled),
 .ctx-menu button:hover:not(:disabled) { transform: translateX(2px); }
+
+.thumb-preview { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: zoom-in; }
+.thumb-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.thumb .dot { pointer-events: none; }

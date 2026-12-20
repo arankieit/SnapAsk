@@ -23,6 +23,7 @@
     st: null,
     booted: false,
     panelBusy: false,
+    panelSeq: 0,
     asking: false,
     panelKind: null,
     seq: 0,
@@ -161,12 +162,13 @@
   async function resizeWindow() {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const bar = $('bar');
-    if (!bar) return;
+    if (!bar || !S.st) return;
     const h = Math.ceil(bar.getBoundingClientRect().height);
     if (h > 40) await call('resize', h);
   }
 
   function showLongshotMenu() {
+    if (S.panelBusy || S.asking) return;
     if (S.panelKind === 'longshot') {
       closePanel();
       return;
@@ -211,7 +213,10 @@
     });
   }
 
+  const setFlowBusy = window.attachPromptFlow(q);
+
   function setPanelBusy(on) {
+    setFlowBusy(!!on);
     S.panelBusy = !!on;
     for (const id of ['btnTranslate', 'btnOcr']) {
       const el = $(id);
@@ -225,11 +230,17 @@
   }
 
   function closePanel() {
+    ++S.panelSeq;
+    if (S.panelBusy) {
+      setPanelBusy(false);
+      touch();
+      q.focus();
+    }
     panel.hidden = true;
     panel.innerHTML = '';
     S.panelKind = null;
     syncToolActive();
-    resizeWindow();
+    if (S.st) resizeWindow();
   }
 
   function openPanel(node, kind) {
@@ -362,49 +373,39 @@
     openPanel(wrap, 'ocr');
   }
 
-  async function doTranslate() {
-    if (!S.st || S.panelBusy) return;
+  async function runPanel(kind) {
+    if (!S.st || S.panelBusy || S.asking) return;
+    const token = ++S.panelSeq;
+    const translate = kind === 'translate';
     touch();
-    S.panelBusy = true;
     panel.classList.remove('stale');
-    showLoading('translate', '正在翻译…');
+    showLoading(kind, translate ? '正在翻译…' : '正在识别文字…');
     setPanelBusy(true);
-    const res = await call('translate', targetSel.value);
-    S.panelBusy = false;
+    const res = await (translate ? call('translate', targetSel.value) : call('ocr'));
+    // Cancel and item replacement both invalidate a pending response.
+    if (token !== S.panelSeq) return;
     setPanelBusy(false);
-    if (!S.st) return;
-    if (!res || res.error) {
-      showPanelError('translate', (res && res.error) || '翻译失败');
-      return;
-    }
-    showTranslation(res);
     touch();
+    if (!res || res.error) {
+      showPanelError(kind, (res && res.error) || (translate ? '翻译失败' : '识别失败'));
+    } else if (translate) {
+      showTranslation(res);
+    } else {
+      showOcr(res);
+    }
   }
 
-  async function doOcr() {
-    if (!S.st || S.panelBusy) return;
-    touch();
-    S.panelBusy = true;
-    showLoading('ocr', '正在识别文字…');
-    setPanelBusy(true);
-    const res = await call('ocr');
-    S.panelBusy = false;
-    setPanelBusy(false);
-    if (!S.st) return;
-    if (!res || res.error) {
-      showPanelError('ocr', (res && res.error) || '识别失败');
-      return;
-    }
-    showOcr(res);
-    touch();
-  }
+  function doTranslate() { return runPanel('translate'); }
+  function doOcr() { return runPanel('ocr'); }
 
   async function ask(text) {
     if (!S.st || S.asking || S.panelBusy) return;
     S.asking = true;
     q.disabled = true;
     btnAsk.disabled = true;
+    const token = S.seq;
     const res = await call('ask', text !== undefined ? text : q.value);
+    if (token !== S.seq) return;
     S.asking = false;
     q.disabled = false;
     btnAsk.disabled = false;
@@ -420,13 +421,18 @@
   async function applyState(st) {
     const token = ++S.seq;
     S.st = st || null;
+    window.__resetTint();
+    setFlowBusy(false);
     S.panelBusy = false;
     S.asking = false;
     closeSelectMenu({ reason: 'state' });
     closePanel();
     touch();
     if (!S.st) {
+      q.value = '';
       q.disabled = true;
+      previewImg.removeAttribute('src');
+      previewText.textContent = '';
       btnAsk.disabled = true;
       if (presetsRow) presetsRow.hidden = true;
       syncPreviewBox(false);
@@ -498,13 +504,9 @@
       previewText.textContent = st.text || '';
     }
     if (token !== S.seq) return;
-    setPanelBusy(false);
     await resizeWindow();
     if (token !== S.seq) return;
-    q.disabled = false;
-    btnAsk.disabled = false;
-    setPanelBusy(false);
-    q.focus();
+    if (!S.panelBusy && !S.asking) q.focus();
     await call('image_loaded');
   }
 
@@ -542,7 +544,7 @@
 
     $('btnTranslate').addEventListener('click', doTranslate);
     $('btnOcr').addEventListener('click', doOcr);
-    $('btnClose').addEventListener('click', () => call('close'));
+    $('btnClose').addEventListener('click', () => window.closeWithMotion(() => call('close')));
     $('btnRecapture').addEventListener('click', () => call('recapture'));
     $('btnAnnotate').addEventListener('click', async () => {
       const res = await call('annotate');
@@ -591,14 +593,18 @@
     }, true);
 
     personaSel.addEventListener('change', async () => {
+      const token = S.seq;
       const res = await call('set_persona', personaSel.value);
+      if (token !== S.seq) return;
       if (res && res.persona) personaSel.value = res.persona;
       syncMiniFields();
       touch();
     });
     targetSel.addEventListener('change', async () => {
       const val = targetSel.value;
+      const token = S.seq;
       await call('set_target', val);
+      if (token !== S.seq) return;
       syncMiniFields();
       touch();
       if (S.panelKind === 'translate' && !S.panelBusy) {

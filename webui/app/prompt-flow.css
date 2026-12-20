@@ -1,0 +1,11 @@
+.prompt-flow {
+  position: absolute;
+  pointer-events: none;
+  left: 0;
+  bottom: -6px;
+  width: 100%;
+  height: 20px;
+  mask-image: linear-gradient(to right, transparent, black 9%, black 91%, transparent),
+              linear-gradient(to top, transparent, black 5px, black 12px, transparent);
+  mask-composite: intersect;
+}

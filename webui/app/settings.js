@@ -112,17 +112,35 @@
     if (current) sel.value = current;
   }
 
-  function applyState(st) {
+  // Keep unsaved fields intact when other controls refresh the whole settings state.
+  const savedFields = new Map();
+  function fieldValues(id) {
+    const box = $(id);
+    return JSON.stringify(box.matches('input') ? box.value :
+      [...box.querySelectorAll('input')].map(input => input.value));
+  }
+
+  function refreshField(id, render, submitted) {
+    const current = fieldValues(id);
+    if (savedFields.has(id) && current !== (submitted[id] ?? savedFields.get(id))) return;
+    render();
+    savedFields.set(id, fieldValues(id));
+  }
+
+  function applyState(st, submitted = {}) {
     if (!st) return;
     S.st = st;
     const cfg = st.cfg || {};
+    $('accentPicker').value = cfg.accent || '#5275ed';
+    $('motionLevel').value = String(cfg.intensity || 100);
+    $('tint').checked = !!cfg.tint;
     $('versionLabel').textContent = `v${st.version || ''}`;
     $('dataDir').textContent = st.data_dir || '';
     $('keyHint').textContent = st.key_set
       ? `已保存（${st.key_hint || '结尾隐藏'}）`
       : '尚未设置，填写后才能分析图片';
     $('keyInput').placeholder = st.key_set ? '粘贴新的 Key 以替换…' : '粘贴以 sk- 开头的 Key…';
-    $('apiBase').value = cfg.api_base || '';
+    refreshField('apiBase', () => { $('apiBase').value = cfg.api_base || ''; }, submitted);
     modelOptions(st.models || [], cfg.model || '');
     $('serviceHint').textContent = st.mode === 'local'
       ? `本地模型 · ${cfg.ollama_model || ''}`
@@ -151,26 +169,28 @@
     const achvHint = $('achvHint');
 
     // 快捷键
-    const roles = st.hotkey_roles || [];
-    const box = $('hotkeyRows');
-    box.innerHTML = '';
-    for (const [key, label] of roles) {
-      const row = document.createElement('div');
-      row.className = 'hotkey-row';
-      const lab = document.createElement('div');
-      lab.className = 'hlabel';
-      lab.textContent = label;
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.value = cfg[key] || '';
-      input.dataset.hotkey = key;
-      input.spellcheck = false;
-      input.autocomplete = 'off';
-      input.placeholder = 'ctrl+alt+s';
-      row.appendChild(lab);
-      row.appendChild(input);
-      box.appendChild(row);
-    }
+    refreshField('hotkeyRows', () => {
+      const roles = st.hotkey_roles || [];
+      const box = $('hotkeyRows');
+      box.innerHTML = '';
+      for (const [key, label] of roles) {
+        const row = document.createElement('div');
+        row.className = 'hotkey-row';
+        const lab = document.createElement('div');
+        lab.className = 'hlabel';
+        lab.textContent = label;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = cfg[key] || '';
+        input.dataset.hotkey = key;
+        input.spellcheck = false;
+        input.autocomplete = 'off';
+        input.placeholder = 'ctrl+alt+s';
+        row.appendChild(lab);
+        row.appendChild(input);
+        box.appendChild(row);
+      }
+    }, submitted);
     const effective = st.hotkey_map || {};
     const parts = Object.entries(effective)
       .map(([k, v]) => `${HOTKEY_LABELS[k] || k} ${v}`);
@@ -179,7 +199,7 @@
       : '改动后会立即重新注册';
 
     // 预设
-    renderPresetRows(cfg.ask_presets || []);
+    refreshField('presetRows', () => renderPresetRows(cfg.ask_presets || []), submitted);
 
     // 本地模型提示
     updateOllamaHint();
@@ -213,7 +233,8 @@
   function setPage(page, fromUser = true) {
     if (!['account', 'look', 'behave', 'other'].includes(page)) page = 'account';
     S.page = page;
-    document.querySelectorAll('.tabs .seg-btn').forEach((b) => {
+    document.querySelectorAll('.tabs .seg-btn').forEach((b, index) => {
+      if (b.dataset.page === page) b.parentElement.style.setProperty('--tab', index);
       b.classList.toggle('active', b.dataset.page === page);
     });
     document.querySelectorAll('.settings-content .page').forEach((sec) => {
@@ -223,12 +244,13 @@
   }
 
   async function update(patch) {
+    const submitted = Object.hasOwn(patch, 'api_base') ? { apiBase: fieldValues('apiBase') } : {};
     const res = await call('update', patch);
     if (!res || !res.ok) {
       toast((res && res.error) || '保存失败', true);
       return null;
     }
-    if (res.state) applyState(res.state);
+    if (res.state) applyState(res.state, submitted);
     return res;
   }
 
@@ -316,12 +338,13 @@
       }
     }
     const before = S.st && S.st.hotkey_map ? { ...S.st.hotkey_map } : {};
+    const submitted = { hotkeyRows: fieldValues('hotkeyRows') };
     const res = await call('update', patch);
     if (!res || !res.ok) {
       toast((res && res.error) || '快捷键保存失败', true);
       return;
     }
-    if (res.state) applyState(res.state);
+    if (res.state) applyState(res.state, submitted);
     else if (res.hotkey_map) {
       S.st.hotkey_map = res.hotkey_map;
     }
@@ -342,14 +365,16 @@
     const values = [...document.querySelectorAll('#presetRows input')]
       .map((el) => el.value.trim()).filter(Boolean);
     if (!values.length) {
-      toast('至少保留一条预设，或者清空后直接点添加', true);
+      toast('请至少填写一条预设问题', true);
+      return;
     }
+    const submitted = { presetRows: fieldValues('presetRows') };
     const res = await call('update', { ask_presets: values });
     if (!res || !res.ok) {
       toast((res && res.error) || '保存失败', true);
       return;
     }
-    if (res.state) applyState(res.state);
+    if (res.state) applyState(res.state, submitted);
     toast('预设问题已保存');
   }
 
@@ -382,6 +407,45 @@
   }
 
   function bind() {
+    for (const [id,key] of [['accentPicker','accent'],['motionLevel','intensity'],['tint','tint']]) {
+      $(id).onchange = async () => {
+        const el = $(id);
+        const value = key === 'tint' ? el.checked : key === 'intensity' ? Number(el.value) : el.value;
+        const res = await update({[key]:value});
+        if (res) window.__visual(S.st.cfg);
+        else applyState(S.st);
+      };
+    }
+    let current = 0;
+    const search = direction => {
+      const term = $('filter').value.trim().toLowerCase();
+      document.querySelectorAll('.search-match').forEach(el=>el.classList.remove('search-match'));
+      $('filter').setCustomValidity('');
+      if (!term) return;
+      const hits = [...document.querySelectorAll('.page .row,.page .section-title,.hotkey-row,.preset-row')]
+        .filter(el=>(el.textContent + ' ' + (el.querySelector('input[type=text]')?.value || '')).toLowerCase().includes(term));
+      if (!hits.length) {
+        $('filter').setCustomValidity('没有匹配项');
+        if (direction) $('filter').reportValidity();
+        return;
+      }
+      current = direction ? (current + direction + hits.length) % hits.length : 0;
+      const item = hits[current];
+      setPage(item.closest('.page').dataset.page);
+      item.classList.add('search-match');
+      item.scrollIntoView({block:'center'});
+    };
+    $('filter').oninput=()=>search(0);
+    $('filter').onkeydown=e=>{
+      if (e.isComposing) return;
+      if (e.key==='Enter') search(e.shiftKey ? -1 : 1);
+      if (e.key==='Escape' && e.target.value) {
+        e.stopPropagation();
+        e.preventDefault();
+        e.target.value='';
+        search(0);
+      }
+    };
     document.querySelectorAll('.tabs .seg-btn').forEach((b) => {
       b.addEventListener('click', () => setPage(b.dataset.page));
     });
@@ -399,7 +463,7 @@
         toast((res && res.error) || '保存失败', true);
         return;
       }
-      $('keyInput').value = '';
+      if ($('keyInput').value.trim() === val) $('keyInput').value = '';
       S.st.key_set = true;
       S.st.key_hint = res.key_hint || '已保存';
       $('keyHint').textContent = `已保存（${S.st.key_hint}）`;
@@ -534,7 +598,7 @@
         window.parent.postMessage({ type: 'snapask-settings-close' }, '*');
         return;
       }
-      call('close');
+      window.closeWithMotion(() => call('close'));
     };
     $('btnClose').addEventListener('click', close);
     $('btnFootClose').addEventListener('click', close);
@@ -565,6 +629,13 @@
       $('achvHint').textContent = `已解锁 ${st.unlocked}/${st.total}`;
     }
   });
+
+  // 独立设置窗口和抽屉可以同时打开，同步两处的开关状态。
+  new MutationObserver(() => {
+    const on = document.documentElement.dataset.motion === 'on';
+    setSwitch($('motionSwitch'), on);
+    if (S.st && S.st.cfg) S.st.cfg.motion = on;
+  }).observe(document.documentElement, { attributeFilter: ['data-motion'] });
 
   // 其他窗口改了主题时同步开关
   new MutationObserver(() => {

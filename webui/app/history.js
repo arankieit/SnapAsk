@@ -12,6 +12,7 @@
     selected: null,
     booted: false,
     shown: [],
+    updating: false,
   };
 
   async function call(name, ...args) {
@@ -48,9 +49,11 @@
   function renderList() {
     listEl.innerHTML = '';
     const idxs = filtered();
-    S.shown = idxs;
     const favs = idxs.filter((i) => S.records[i].fav);
     const rest = idxs.filter((i) => !S.records[i].fav);
+
+    S.shown = [...favs, ...rest];
+    if (!S.shown.includes(S.selected)) S.selected = S.shown[0] ?? null;
 
     const addGroup = (text) => {
       const el = document.createElement('div');
@@ -69,6 +72,14 @@
         star.className = 'star';
         star.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><use href="#i-star"></use></svg>';
         btn.appendChild(star);
+      }
+      if (rec.thumb) {
+        const image = document.createElement('img');
+        image.src = 'data:image/jpeg;base64,' + rec.thumb;
+        image.alt = '';
+        image.loading = 'lazy';
+        image.onerror = () => image.remove();
+        btn.append(image);
       }
       const time = document.createElement('span');
       time.className = 'time';
@@ -105,15 +116,6 @@
       empty.textContent = S.records.length ? '没有匹配的记录' : '还没有历史记录';
       listEl.appendChild(empty);
     }
-    const newSelected = (S.selected === null || !idxs.includes(S.selected))
-      ? (idxs.length ? idxs[0] : null)
-      : S.selected;
-    if (newSelected !== S.selected) {
-      S.selected = newSelected;
-      renderList();
-      renderDetail();
-      return;
-    }
     const total = S.records.length;
     $('count').textContent = idxs.length === total
       ? `${total} 条`
@@ -131,6 +133,7 @@
     emptyEl.hidden = true;
     detailBody.hidden = false;
     $('detailQuestion').textContent = rec.question || '（无问题）';
+    $('detailQuestion').scrollTop = 0;
     const bits = [rec.ts || '', rec.model || ''];
     if (rec.persona) bits.push(rec.persona);
     if (rec.images) bits.push(`附 ${rec.images} 张图`);
@@ -171,10 +174,10 @@
       renderList();
       renderDetail();
     });
-    $('btnClose').addEventListener('click', () => call('close'));
+    $('btnClose').addEventListener('click', () => window.closeWithMotion(() => call('close')));
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        call('close');
+        window.closeWithMotion(() => call('close'));
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchEl.focus();
@@ -189,6 +192,7 @@
         pos = Math.max(0, Math.min(S.shown.length - 1, pos));
         S.selected = S.shown[pos];
         renderList();
+        listEl.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
         renderDetail();
       }
     });
@@ -201,32 +205,53 @@
       const rec = currentRecord();
       if (rec) copy(rec.question || '', '问题');
     });
-    $('btnFav').addEventListener('click', async () => {
-      if (S.selected === null) return;
-      const res = await call('toggle_favorite', S.selected);
-      if (!res || !res.ok) {
-        toast((res && res.error) || '操作失败', true);
-        return;
-      }
-      S.records = res.records || S.records;
-      renderList();
-      renderDetail();
-      toast(res.message || '已更新');
-    });
-    $('btnDelete').addEventListener('click', async () => {
-      if (S.selected === null) return;
+    const restore = document.createElement('div');
+    restore.className = 'restore-history';
+    restore.hidden = true;
+    restore.innerHTML = '已删除一条记录 <button type="button">撤销</button>';
+    document.body.append(restore);
+    let restoreTimer;
+    restore.querySelector('button').onclick = async () => {
+      if (S.updating) return;
+      S.updating = true;
+      const result = await call('undo_delete');
+      S.updating = false;
+      restore.hidden = true;
+      if (result?.ok) applyState(result);
+      toast(result?.message || result?.error || '恢复失败', !result?.ok);
+    };
+    async function changeRecord(action, event) {
+      if (S.selected === null || S.updating || event.detail > 1) return;
       const idx = S.selected;
-      const res = await call('delete', idx);
-      if (!res || !res.ok) {
-        toast((res && res.error) || '删除失败', true);
-        return;
+      const pos = S.shown.indexOf(idx);
+      S.updating = true;
+      $('btnDelete').disabled = $('btnFav').disabled = true;
+      try {
+        const res = await call(action, idx, S.records[idx].key || null);
+        if (!res || !res.ok) {
+          toast((res && res.error) || '操作失败', true);
+          return;
+        }
+        if (action === 'remove') {
+          // Keep the user's current selection if they moved while awaiting deletion.
+          if (S.selected === idx) S.selected = S.shown[pos + 1] ?? S.shown[pos - 1] ?? null;
+          if (S.selected !== null && S.selected > idx) S.selected--;
+        }
+        S.records = res.records || [];
+        renderList();
+        renderDetail();
+        if (action === 'remove') {
+          clearTimeout(restoreTimer);
+          restore.hidden = false;
+          restoreTimer = setTimeout(()=>{ restore.hidden = true; }, 8500);
+        } else toast(res.message || '已更新');
+      } finally {
+        S.updating = false;
+        $('btnDelete').disabled = $('btnFav').disabled = false;
       }
-      S.records = res.records || [];
-      S.selected = S.records.length ? Math.min(idx, S.records.length - 1) : null;
-      renderList();
-      renderDetail();
-      toast(res.message || '已删除');
-    });
+    }
+    $('btnFav').addEventListener('click', e => changeRecord('toggle_favorite', e));
+    $('btnDelete').addEventListener('click', e => changeRecord('remove', e));
     $('btnExport').addEventListener('click', async () => {
       if (!S.shown.length) {
         toast('没有可导出的记录');

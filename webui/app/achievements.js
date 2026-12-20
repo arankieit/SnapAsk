@@ -76,10 +76,10 @@
   window.__uiRefresh = () => refresh();
 
   function bind() {
-    $('btnClose').addEventListener('click', () => call('close'));
+    $('btnClose').addEventListener('click', () => window.closeWithMotion(() => call('close')));
     $('btnHistory').addEventListener('click', () => call('open_history'));
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') call('close');
+      if (e.key === 'Escape') window.closeWithMotion(() => call('close'));
     });
     window.addEventListener('snapask-achv', () => refresh());
   }

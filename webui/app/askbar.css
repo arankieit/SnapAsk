@@ -102,6 +102,7 @@ body { user-select: none; -webkit-user-select: none; }
   gap: 6px;
 }
 .ask-line { display: flex; align-items: center; gap: 8px; }
+.prompt-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
 #q {
   flex: 1;
   min-width: 0;

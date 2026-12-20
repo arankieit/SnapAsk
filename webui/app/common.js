@@ -62,6 +62,7 @@
   async function initAppearance() {
     const a = await call('appearance');
     if (a) {
+      window.__visual?.(a);
       applyTheme(a.theme);
       applyScale(a.scale);
       if (typeof a.motion === 'boolean') applyMotion(a.motion);

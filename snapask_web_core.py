@@ -71,6 +71,8 @@ def image_for_model(img: Image.Image, limit: int) -> Image.Image:
 
 _U = ctypes.WinDLL("user32", use_last_error=True)
 _K = ctypes.WinDLL("kernel32", use_last_error=True)
+_U.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+_U.FindWindowW.restype = wintypes.HWND
 _U.OpenClipboard.argtypes = [wintypes.HWND]
 _U.OpenClipboard.restype = wintypes.BOOL
 _U.EmptyClipboard.restype = wintypes.BOOL
@@ -83,24 +85,35 @@ _K.GlobalLock.argtypes = [wintypes.HGLOBAL]
 _K.GlobalLock.restype = ctypes.c_void_p
 _K.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 _K.GlobalUnlock.restype = wintypes.BOOL
+_K.GlobalFree.argtypes = [wintypes.HGLOBAL]
+_K.GlobalFree.restype = wintypes.HGLOBAL
 
 
-def set_clipboard_text(text: str) -> None:
+def set_clipboard_text(text: str, owner=None) -> bool:
     data = (text or "").encode("utf-16-le") + b"\x00\x00"
     hmem = _K.GlobalAlloc(0x0002, len(data))
     if not hmem:
-        return
-    ptr = _K.GlobalLock(hmem)
-    if ptr:
-        ctypes.memmove(ptr, data, len(data))
-        _K.GlobalUnlock(hmem)
-    if not _U.OpenClipboard(None):
-        return
+        return False
     try:
-        _U.EmptyClipboard()
-        _U.SetClipboardData(13, hmem)
+        ptr = _K.GlobalLock(hmem)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, data, len(data))
+        finally:
+            _K.GlobalUnlock(hmem)
+        if not _U.OpenClipboard(owner):
+            return False
+        try:
+            if not _U.EmptyClipboard() or not _U.SetClipboardData(13, hmem):
+                return False
+            hmem = None  # Windows owns the allocation after SetClipboardData succeeds.
+            return True
+        finally:
+            _U.CloseClipboard()
     finally:
-        _U.CloseClipboard()
+        if hmem:
+            _K.GlobalFree(hmem)
 
 
 def plain_answer(doc: str) -> str:
@@ -160,8 +173,8 @@ class BaseApi:
         return self._app.toggle_theme()
 
     def copy_text(self, text):
-        set_clipboard_text(str(text or ""))
-        return True
+        owner = _U.FindWindowW(None, self._ref.title) if self._ref else None
+        return set_clipboard_text(str(text or ""), owner)
 
     def minimize(self):
         try:
@@ -393,6 +406,11 @@ class ResultSession:
 
             backup_doc = self.doc
             backup_len = len(self.messages)
+            retrying_answer = bool(retry_payload and retry_payload.get("complete"))
+            if retrying_answer:
+                previous = self.messages[retry_payload["offset"]:]
+                del self.messages[retry_payload["offset"]:]
+                self.doc = retry_payload["prefix"]
             self.messages.append({"role": "user", "content": parts})
             try:
                 self._trim_old_images()
@@ -400,6 +418,7 @@ class ResultSession:
                 pass
 
             self._last_turn = {
+                "prefix": self.doc, "offset": len(self.messages) - 1,
                 "question": question, "images": images, "marker": marker,
                 "first": first_flag, "use_initial_text": use_initial_text,
             }
@@ -411,7 +430,7 @@ class ResultSession:
             self._turn_started = time.time()
             self._cancel = threading.Event()
             self._usage = {}
-            self.app.push(self.ref, "__rsStart", {"marker": marker})
+            self.app.push(self.ref, "__rsStart", {"marker": marker, "doc": self.doc})
             if not retry_payload:
                 self.app.push_result_thumbs(self)
             delta_q: queue.Queue = queue.Queue()
@@ -463,7 +482,11 @@ class ResultSession:
                     flush_thread.join(timeout=3)
                 except Exception:
                     pass
-                self.messages[backup_len:] = []
+                if retrying_answer:
+                    self.messages[retry_payload["offset"]:] = previous
+                    self._last_turn = retry_payload
+                else:
+                    self.messages[backup_len:] = []
                 self.doc = backup_doc
                 self.busy = False
                 self._stopped = False
@@ -499,17 +522,17 @@ class ResultSession:
                     pass
                 text = text or ""
                 self.messages.append({"role": "assistant", "content": text})
-                self.busy = False
+                self._last_turn["complete"] = True
                 self._usage = usage or {}
                 stopped = bool(self._cancel.is_set())
                 self._stopped = stopped
-                self._last_turn = None
                 dt = time.time() - self._turn_started
                 bits = [("已停止 · %.1fs" if stopped else "完成 · %.1fs") % dt]
                 if usage:
                     bits.append(f"输入 {usage.get('prompt_tokens', '?')} · 输出 "
                                 f"{usage.get('completion_tokens', '?')} tokens")
                 self.app.save_result_history(self, text)
+                self.busy = False
                 if not self._closed:
                     self.app.push(self.ref, "__rsEnd", {
                         "status": "   ".join(bits), "stopped": stopped,
@@ -571,6 +594,9 @@ class ResultApi(BaseApi):
     def attach(self):
         return self._app.result_attach()
 
+    def preview_image(self, index):
+        return self._app.result_open_preview(index)
+
     def remove_image(self, index):
         return self._app.result_remove_image(index)
 
@@ -592,8 +618,25 @@ class ResultApi(BaseApi):
     def export_csv(self):
         return self._app.result_export_csv()
 
-    def speak(self):
-        return self._app.result_speak()
+    def speak(self, message=None):
+        return self._app.result_speak(message)
+
+    def export_reply(self, text):
+        return self._app._export_markdown_text(text)
+
+    def export_table(self, rows):
+        import csv
+        if not rows or not all(isinstance(row, list) for row in rows):
+            return {"ok": False, "message": "表格为空"}
+        try:
+            dest = core.desktop_dir() / f"表格_{time.time_ns()}.csv"
+            with dest.open("x", encoding="utf-8-sig", newline="") as f:
+                writer = csv.writer(f)
+                for row in rows:
+                    writer.writerow(["'" + v if v.lstrip().startswith(("=", "+", "-", "@")) else v for v in row])
+            return {"ok": True, "message": f"已导出 {dest.name}"}
+        except OSError as exc:
+            return {"ok": False, "message": str(exc)}
 
     def pin(self):
         return self._app.result_pin()
@@ -698,6 +741,12 @@ class AskBarApi(BaseApi):
 
 
 class AskBarPreviewApi(BaseApi):
+    def slide(self, index):
+        return self._app.askbar_preview_payload(index)
+
+    def drag(self, x, y):
+        return self._app.askbar_drag_preview(self._ref, x, y)
+
     def init(self):
         return self._app.askbar_preview_payload()
 
@@ -774,11 +823,14 @@ class HistoryApi(BaseApi):
     def select(self, index):
         return self._app.history_select(index)
 
-    def remove(self, index):
-        return self._app.history_delete(index)
+    def remove(self, index, key=None):
+        return self._app.history_delete(index, key)
 
-    def toggle_favorite(self, index):
-        return self._app.history_toggle_favorite(index)
+    def undo_delete(self):
+        return self._app.history_change("undo")
+
+    def toggle_favorite(self, index, key=None):
+        return self._app.history_toggle_favorite(index, key)
 
     def export_all(self, indices=None):
         return self._app.history_export_all(indices)

@@ -1,0 +1,142 @@
+/* Shared palette for the conversation and companion windows. */
+html[data-theme="light"] {
+  --window: #fcfdff;
+  --panel2: #eef2fa;
+  --hover: #e8effc;
+  --border: #dce3f0;
+  --hairline: #e4eaf5;
+  --text: #16243c;
+  --dim: #495c76;
+  --dimmer: #64738c;
+  --accent: #405ed7;
+  --accent-hover: #314ac0;
+  --accent-soft: #e7edff;
+  --sky-blue: #7acbff;
+  --sky-purple: #baa2ff;
+}
+html[data-theme="dark"] {
+  --window: #111725;
+  --panel: #171f30;
+  --panel2: #1d283d;
+  --hover: #25324a;
+  --border: #33415b;
+  --hairline: #253149;
+  --text: #ecf2ff;
+  --dim: #b7c5dc;
+  --dimmer: #93a5c2;
+  --accent: #9cb5ff;
+  --accent-hover: #b3c5ff;
+  --accent-soft: #253657;
+  --code-bg: #192337;
+  --sky-blue: #256bd9;
+  --sky-purple: #7649ce;
+}
+.window {
+  position: relative;
+  isolation: isolate;
+}
+.sky {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 62% 60% at 0 102%, color-mix(in srgb, var(--sky-blue) 24%, transparent), transparent),
+    radial-gradient(ellipse 54% 65% at 103% 93%, color-mix(in srgb, var(--sky-purple) 20%, transparent), transparent),
+    radial-gradient(ellipse 58% 36% at 85% -12%, color-mix(in srgb, var(--sky-blue) 14%, transparent), transparent);
+}
+.sky canvas {
+  position: absolute;
+  bottom: -3%;
+  left: -12%;
+  width: 124%;
+  height: clamp(136px, 39%, 320px);
+  opacity: .46;
+  mask-image: linear-gradient(to right, black 10%, #0002 44%, #0002 56%, black 90%);
+  animation: sky-drift 10s ease-in-out infinite alternate;
+}
+.sky canvas + canvas {
+  opacity: .32;
+  animation-duration: 14s;
+  animation-direction: alternate-reverse;
+}
+@keyframes sky-drift {
+  from { transform: translate(-7%, -3%) rotate(-3deg); }
+  to { transform: translate(7%, 5%) rotate(3deg); }
+}
+#window .sky canvas { bottom: 26px; }
+#window:has(.answer:not(:empty)) .sky canvas { opacity: .26; }
+#window:has(.status-dot.pulse) .sky canvas { opacity: .5; }
+#window .sky canvas { transition: opacity .6s ease; }
+.composer, .foot { background: color-mix(in srgb, var(--window) 86%, transparent); }
+.input-wrap, .search-wrap input {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 70%, transparent);
+}
+.send-btn:not(:disabled), html[data-theme] .switch.on {
+  background: linear-gradient(115deg, #306de2, #7158dc);
+  color: white;
+}
+.send-btn:not(:disabled) { box-shadow: 0 3px 12px #4265ed3d; }
+.tabs.segmented {
+  padding: 3px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  position: relative;
+  background: color-mix(in srgb, var(--panel2) 85%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.tabs::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 18px) / 4);
+  background: var(--panel);
+  border-radius: 8px;
+  box-shadow: 0 2px 6px #25397121, inset 0 0 0 1px var(--border);
+  transform: translateX(calc(var(--tab, 0) * (100% + 4px)));
+  transition: transform .32s cubic-bezier(.22,.9,.24,1.08);
+}
+.tabs .seg-btn { position: relative; min-width: 0; }
+html[data-theme] .tabs .seg-btn.active { background: transparent; box-shadow: none; }
+.section-title { color: var(--accent); }
+.settings-content .row {
+  position: relative;
+  isolation: isolate;
+}
+.settings-content .row::before {
+  content: "";
+  position: absolute;
+  inset: 2px -9px;
+  border-radius: 10px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+  opacity: 0;
+  transition: opacity .18s;
+}
+.settings-content .row:is(:hover,:focus-within)::before { opacity: 1; }
+.item.selected { box-shadow: inset 3px 0 var(--accent); }
+.item { transition: background-color .2s, box-shadow .2s; }
+:is(.ach-card,.achv-card).unlocked {
+  background: linear-gradient(115deg, var(--accent-soft), var(--panel));
+}
+:is(.ach-card,.achv-card):hover { border-color: var(--accent); }
+.achv-fill, .bar > i {
+  background: linear-gradient(90deg, #388aed, #9669ea);
+  transform-origin: left;
+}
+html[data-motion="on"] :is(.achv-fill, .bar > i) {
+  animation: progress-in .65s cubic-bezier(.2,.8,.2,1) both;
+}
+html[data-motion="on"] .unlocked:is(.ach-card,.achv-card):hover :is(.ach-icon,.achv-icon) {
+  animation: medal-pop .52s ease;
+}
+@keyframes progress-in { from { transform: scaleX(0); } }
+@keyframes medal-pop {
+  45% { transform: rotate(-12deg) scale(1.12); box-shadow: 0 0 18px #779aff66; }
+}
+/* Keep white glyphs legible independently of the link color. */
+html[data-theme="dark"] :is(.pill-btn.accent, .selbar:hover, .answer mark.search-hit.current,
+    .achv-card.unlocked .achv-icon, .ach-card.unlocked .ach-icon) {
+  background: #415bc5;
+}

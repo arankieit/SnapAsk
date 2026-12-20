@@ -3,13 +3,16 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const INK = '#000000';
+  let ink = '#000000';
+  let weight = 3;
   const MIN_ZOOM = 0.25;
   const MAX_ZOOM = 8;
   const ZOOM_HINT = '滚轮缩放 · 中键平移 · Ctrl+0 复位';
   const HINTS = {
-    rect: '拖动矩形框；点击已有图形可拖动位置',
-    arrow: '拖动箭头；点击已有图形可拖动位置',
+    number: '点击放置连续编号',
+    select: '拖动框选或 Shift 多选 · Ctrl+D 复制 · Delete 删除',
+    rect: '拖动绘制矩形框；拖动已有图形可移动位置',
+    arrow: '拖动绘制箭头；拖动已有图形可移动位置',
     mosaic: '拖动要打码的区域；结果直接作用在原图上',
     blur: '拖动要模糊的区域；结果直接作用在原图上',
     pen: '按住拖动自由绘制；松开鼠标结束',
@@ -29,6 +32,8 @@
     baseRev: 0,
     baseCache: new Map(),
     undo: [],
+    redo: [],
+    number: 1,
     toNative: 1,
     dpr: 1,
     tool: 'rect',
@@ -102,7 +107,7 @@
   }
 
   function pruneBaseCache() {
-    const used = new Set(S.undo.map((x) => x.rev));
+    const used = new Set([...S.undo,...S.redo].map((x) => x.rev));
     used.add(S.baseRev);
     for (const rev of [...S.baseCache.keys()]) {
       if (!used.has(rev)) S.baseCache.delete(rev);
@@ -129,7 +134,8 @@
         top.w === S.canvas.getWidth() && top.h === S.canvas.getHeight()) {
       return;
     }
-    S.undo.push({ rev: S.baseRev, shapes, w: S.canvas.getWidth(), h: S.canvas.getHeight() });
+    S.redo.length = 0;
+    S.undo.push({ number:S.number, rev: S.baseRev, shapes, w: S.canvas.getWidth(), h: S.canvas.getHeight() });
     if (S.undo.length > 20) S.undo.shift();
     pruneBaseCache();
     updateUndoButton();
@@ -137,6 +143,7 @@
 
   function updateUndoButton() {
     const btn = $('btnUndo');
+    $('redo').disabled = S.restoring || !S.redo.length;
     if (btn) btn.disabled = S.restoring || S.undo.length <= 1;
   }
 
@@ -162,6 +169,7 @@
         S.baseCtx.clearRect(0, 0, base.w, base.h);
         S.baseCtx.drawImage(img, 0, 0);
         S.baseRev = snap.rev;
+        S.number = snap.number;
         S.canvas.setDimensions({ width: snap.w, height: snap.h });
         S.bg = null;
         S.canvas.clear();
@@ -193,13 +201,20 @@
     if (S.restoring || S.busy || S.undo.length <= 1) return;
     removeLive();
     closeTextInput(false);
-    S.undo.pop();
+    S.redo.push(S.undo.pop());
     restoreSnapshot(S.undo[S.undo.length - 1]);
   }
 
   // ------------------------------------------------------------------
   // 显示尺寸
   // ------------------------------------------------------------------
+  function redo() {
+    if (S.restoring || S.busy || !S.redo.length) return;
+    const snapshot = S.redo.pop();
+    S.undo.push(snapshot);
+    restoreSnapshot(snapshot);
+  }
+
   function fitCanvasToBase() {
     const frame = $('frame');
     const fw = Math.max(1, frame.clientWidth);
@@ -272,7 +287,7 @@
   // 工具
   // ------------------------------------------------------------------
   function setTool(tool) {
-    if (S.busy) return;
+    if (S.busy || S.restoring) return;
     removeLive();
     closeTextInput(true);
     S.tool = tool;
@@ -287,14 +302,18 @@
     const c = S.canvas;
     if (!c) return;
     c.isDrawingMode = S.tool === 'pen';
-    c.skipTargetFind = S.tool === 'eraser';
+    const canMoveObjects = ['select', 'rect', 'arrow'].includes(S.tool);
+    c.skipTargetFind = !canMoveObjects;
+    c.selection = S.tool === 'select';
+    c.perPixelTargetFind = S.tool !== 'select';
+    c.targetFindTolerance = 3;
     if (c.isDrawingMode) {
       const brush = new fabric.PencilBrush(c);
-      brush.color = INK;
-      brush.width = 3;
+      brush.color = ink;
+      brush.width = weight;
       c.freeDrawingBrush = brush;
     }
-    const cursor = S.tool === 'eraser' ? 'not-allowed'
+    const cursor = S.tool === 'select' ? 'default' : S.tool === 'eraser' ? 'not-allowed'
       : (S.tool === 'text' ? 'text' : 'crosshair');
     c.defaultCursor = cursor;
     if (c.upperCanvasEl) c.upperCanvasEl.style.cursor = cursor;
@@ -302,6 +321,8 @@
     document.querySelectorAll('.tool-btn[data-tool]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tool === S.tool);
     });
+    for (const group of document.querySelectorAll('[data-for]')) group.hidden=group.dataset.for!==S.tool;
+    moveIndicator();
     const hint = HINTS[S.tool] || '';
     $('toolHint').textContent = hint ? `${hint} · ${ZOOM_HINT}` : ZOOM_HINT;
   }
@@ -331,15 +352,15 @@
     let obj;
     if (tool === 'arrow') {
       obj = new fabric.Line([p.x, p.y, p.x, p.y], {
-        stroke: INK, strokeWidth: 2, selectable: false, evented: false,
+        stroke: ink, strokeWidth: weight, selectable: false, evented: false,
         objectCaching: false,
       });
     } else {
       obj = new fabric.Rect({
         left: p.x, top: p.y, width: 0, height: 0,
         fill: 'rgba(0,0,0,0)',
-        stroke: INK, strokeWidth: 2,
-        strokeDashArray: tool === 'rect' ? null : [4, 3],
+        stroke: ink, strokeWidth: 2,
+        ...(tool === 'rect' ? rectStyle() : {strokeDashArray:[4,3]}),
         selectable: false, evented: false, objectCaching: false,
       });
     }
@@ -374,7 +395,7 @@
     const obj = new fabric.Rect({
       left, top, width, height,
       fill: 'rgba(0,0,0,0)',
-      stroke: INK, strokeWidth: 2.6,
+      ...rectStyle(),
       selectable: true, evented: true,
       objectCaching: false,
     });
@@ -387,23 +408,24 @@
     const dy = y2 - y1;
     const len = Math.hypot(dx, dy);
     if (len < 6) return;
-    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
-    const headLen = Math.min(18, Math.max(10, len * 0.3));
-    const headW = Math.max(9, headLen * 0.62);
-    const cx = x2 - (dx / len) * (headLen / 2);
-    const cy = y2 - (dy / len) * (headLen / 2);
-    const line = new fabric.Line([x1, y1, x2, y2], {
-      stroke: INK, strokeWidth: 3, strokeLineCap: 'round',
-      selectable: false, evented: false,
-    });
-    const head = new fabric.Triangle({
-      left: cx, top: cy, width: headW, height: headLen,
-      fill: INK, originX: 'center', originY: 'center', angle: angle + 90,
-      selectable: false, evented: false,
-    });
-    const obj = new fabric.Group([line, head], {
-      selectable: true, evented: true, objectCaching: false,
-    });
+    const bend = $('curve').checked ? .24 : 0;
+    const cx = (x1+x2)/2 - dy*bend;
+    const cy = (y1+y2)/2 + dx*bend;
+    const parts = [new fabric.Path('M '+x1+' '+y1+' Q '+cx+' '+cy+' '+x2+' '+y2,{
+      stroke:ink, strokeWidth:weight, fill:null, strokeLineCap:'round'
+    })];
+    function head(x,y) {
+      const angle = Math.atan2(y-cy,x-cx);
+      const size = Math.min(len*.35, 10+weight*2);
+      return new fabric.Triangle({
+        left:x-Math.cos(angle)*size/2, top:y-Math.sin(angle)*size/2,
+        width:size*.8, height:size, fill:ink, originX:'center', originY:'center',
+        angle:angle*180/Math.PI+90
+      });
+    }
+    parts.push(head(x2,y2));
+    if ($('doubleHead').checked) parts.push(head(x1,y1));
+    const obj = new fabric.Group(parts,{objectCaching:false});
     S.canvas.add(obj);
     pushSnapshot();
   }
@@ -411,7 +433,7 @@
   function addText(point, text) {
     const obj = new fabric.IText(text, {
       left: point.x, top: point.y,
-      fill: INK,
+      fill: ink,
       fontSize: 20,
       fontFamily: 'Microsoft YaHei UI, Segoe UI, sans-serif',
       fontWeight: '500',
@@ -442,8 +464,8 @@
     const base = S.base;
     const ctx = S.baseCtx;
     if (mode === 'mosaic') {
-      const sw = Math.max(1, Math.floor(r.w / 12));
-      const sh = Math.max(1, Math.floor(r.h / 12));
+      const sw = Math.max(1, Math.floor(r.w / Number($('grain').value)));
+      const sh = Math.max(1, Math.floor(r.h / Number($('grain').value)));
       const small = document.createElement('canvas');
       small.width = sw;
       small.height = sh;
@@ -509,7 +531,7 @@
     const list = S.canvas.getObjects().filter((o) => o !== S.bg && o !== S.live);
     for (const obj of list) {
       try {
-        if (obj.containsPoint(p)) {
+        if (obj.containsPoint(new fabric.Point(p.x,p.y), null, true)) {
           S.canvas.remove(obj);
           S.erased = true;
         }
@@ -612,8 +634,19 @@
         eraseAt(p);
         return;
       }
-      if (opt.target) return; // 点到已有标注，交给 Fabric 拖动 / 编辑
-      if (S.tool === 'pen') return;
+      if (S.tool === 'number') {
+        const center = {originX:'center',originY:'center'};
+        const color = new fabric.Color(ink).getSource();
+        const dark = color[0]*.299+color[1]*.587+color[2]*.114 < 148;
+        const label = String(S.number++);
+        S.canvas.add(new fabric.Group([
+          new fabric.Circle({...center,radius:Math.max(12+weight,label.length*6),fill:ink,stroke:dark?'white':'black',strokeWidth:1}),
+          new fabric.Text(label,{...center,fontSize:16,fontWeight:'bold',fill:dark?'white':'black'})
+        ],{...center,left:p.x,top:p.y}));
+        pushSnapshot();
+        return;
+      }
+      if (opt.target || S.tool === 'select' || S.tool === 'pen') return;
       if (S.tool === 'text') {
         if (ev.preventDefault) ev.preventDefault();
         openTextInput(p, ev);
@@ -739,7 +772,73 @@
     call('cancel');
   }
 
+  function rectStyle() {
+    const radius = $('round').checked ? 9 : 0;
+    return {rx:radius,ry:radius,stroke:ink,strokeWidth:weight,
+      strokeDashArray:$('dash').checked?[weight*3,weight*2]:null,
+      fill:$('fill').checked?ink+'40':'transparent'};
+  }
+
+  function moveIndicator() {
+    const tools=$('tools');
+    const active=tools.querySelector('.active');
+    if (!active) return;
+    tools.style.setProperty('--tx',active.offsetLeft+'px');
+    tools.style.setProperty('--ty',active.offsetTop+'px');
+    tools.style.setProperty('--tw',active.offsetWidth+'px');
+  }
+
+  function editSelection(action) {
+    if (S.busy || S.restoring) return;
+    const c=S.canvas;
+    const selected=c.getActiveObjects();
+    if (!selected.length) return toast('请先选择标注');
+    c.discardActiveObject();
+    if (action==='duplicate') {
+      S.restoring=true;
+      fabric.util.enlivenObjects(selected.map(o=>o.toObject()), copies=>{
+        for (const obj of copies) {
+          obj.set({left:obj.left+12,top:obj.top+12});
+          c.add(obj);
+        }
+        S.restoring=false;
+        pushSnapshot();
+        c.requestRenderAll();
+      });
+      return;
+    }
+    const objects=c.getObjects().filter(o=>selected.includes(o));
+    if (action==='forward') objects.reverse();
+    for (const obj of objects) {
+      if (action==='delete') c.remove(obj);
+      else if (action==='forward') c.bringForward(obj);
+      else if (c.getObjects().indexOf(obj)>1) c.sendBackwards(obj);
+    }
+    pushSnapshot();
+    c.requestRenderAll();
+  }
+
   function bindUi() {
+    new ResizeObserver(moveIndicator).observe($('tools'));
+    function updateStyle() {
+      ink=$('ink').value;
+      weight=Number($('weight').value);
+      $('weightSample').style.cssText='background:'+ink+';height:'+weight+'px';
+      if (S.canvas?.freeDrawingBrush) Object.assign(S.canvas.freeDrawingBrush,{color:ink,width:weight});
+    }
+    for (const [title,color] of Object.entries({'黑':'#000000','白':'#ffffff','红':'#ef3849','黄':'#ffbf00','蓝':'#2563eb','绿':'#16a34a'})) {
+      const btn=document.createElement('button');
+      btn.style.background=color;
+      btn.title=title;
+      btn.setAttribute('aria-label',title);
+      btn.onclick=()=>{ $('ink').value=color; updateStyle(); };
+      $('palette').append(btn);
+    }
+    $('ink').oninput=$('weight').oninput=updateStyle;
+    updateStyle();
+    $('redo').onclick=redo;
+    for (const id of ['duplicate','forward','backward']) $(id).onclick=()=>editSelection(id);
+
     $('btnClose').addEventListener('click', cancelAnnotation);
     $('btnCancel').addEventListener('click', cancelAnnotation);
     $('btnApply').addEventListener('click', applyAnnotation);
@@ -760,6 +859,12 @@
       }
     });
     document.addEventListener('keydown', (e) => {
+      if (!S.textOpen && (e.ctrlKey || e.metaKey) && ['y','d'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        if (e.key.toLowerCase()==='y') redo();
+        else editSelection('duplicate');
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === '0' && !S.textOpen) {
         e.preventDefault();
         resetZoom();
@@ -773,10 +878,7 @@
         const obj = S.canvas.getActiveObject();
         if (obj && obj !== S.bg && !obj.isEditing) {
           e.preventDefault();
-          S.canvas.remove(obj);
-          S.canvas.discardActiveObject();
-          S.canvas.requestRenderAll();
-          pushSnapshot();
+          editSelection('delete');
         }
       }
     });

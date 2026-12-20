@@ -7,14 +7,16 @@
   <script>if (window.self !== window.top) document.documentElement.classList.add('embed');</script>
   <link rel="stylesheet" href="common.css">
   <link rel="stylesheet" href="settings.css">
+  <link rel="stylesheet" href="ambient.css">
+  <link rel="stylesheet" href="polish.css">
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
-    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
-    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.6v2.4M12 19v2.4M2.6 12H5M19 12h2.4M5.4 5.4l1.7 1.7M16.9 16.9l1.7 1.7M18.6 5.4l-1.7 1.7M7.1 16.9l-1.7 1.7"/></symbol>
-    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 019.8 4a8.2 8.2 0 1010.2 10.2z"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
   </svg>
 
   <div class="window">
@@ -36,11 +38,12 @@
       <span class="hint">改动即时生效</span>
     </div>
 
+    <input class="settings-filter" id="filter" type="search" placeholder="搜索设置" aria-label="搜索设置" autocomplete="off">
     <nav class="tabs segmented" role="tablist" aria-label="设置分页">
-      <button type="button" class="seg-btn" data-page="account">账户</button>
-      <button type="button" class="seg-btn" data-page="look">外观</button>
-      <button type="button" class="seg-btn" data-page="behave">行为</button>
-      <button type="button" class="seg-btn" data-page="other">其他</button>
+      <button type="button" class="seg-btn" data-page="account"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-2a8 6 0 0 1 16 0v2 M12 3a4 4 0 1 0 .01 0"/></svg>账户</button>
+      <button type="button" class="seg-btn" data-page="look"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20c5 0-2-8 5-8 8 0 5-12-5-12 M7 10h.1 M11 7h.1 M16 8h.1"/></svg>外观</button>
+      <button type="button" class="seg-btn" data-page="behave"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 17h18M8 4v6M16 14v6"/></svg>行为</button>
+      <button type="button" class="seg-btn" data-page="other"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>其他</button>
     </nav>
 
     <main class="settings-content" id="content">
@@ -117,12 +120,15 @@
         <div class="row">
           <div class="row-label">
             <div class="label">动效</div>
-            <div class="hint">设置抽屉流动背景、流式波形与按钮弹性动效</div>
+            <div class="hint">粒子背景、输入光效、生成波形和按钮动画</div>
           </div>
           <button class="switch" id="motionSwitch" type="button" role="switch" aria-checked="true" title="动效">
             <span class="switch-knob"></span>
           </button>
         </div>
+        <label class="row">主题色 <input id="accentPicker" type="color" value="#5275ed"></label>
+        <label class="row">跟随截图配色 <input type="checkbox" id="tint"></label>
+        <label class="row">动效强度 <select id="motionLevel"><option value="50">轻柔</option><option value="100">标准</option><option value="150">鲜明</option></select></label>
       </section>
 
       <!-- 行为 -->
@@ -215,6 +221,9 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="common.js"></script>
+  <script src="ambient.js"></script>
+  <script src="../vendor/confetti.browser.js"></script>
+  <script src="polish.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

@@ -9,8 +9,9 @@ html, body {
 body {
   user-select: none;
   -webkit-user-select: none;
-  cursor: zoom-out;
+  cursor: grab;
 }
+body:active { cursor: grabbing; }
 #previewImage {
   display: block;
   width: 100%;

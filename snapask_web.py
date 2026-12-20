@@ -359,6 +359,8 @@ class App:
         self.q: queue.Queue = queue.Queue()
         self.closing = False
         self._lock = threading.RLock()
+        self._history_lock = threading.RLock()
+        self._deleted_record = None
         self._control_lock = threading.RLock()
         self._capturing = False
         self._overlay_visible = False
@@ -428,7 +430,10 @@ class App:
     def appearance(self):
         return {"theme": str(self.cfg.get("theme") or "light"),
                 "scale": float(self.cfg.get("font_scale", 1.0) or 1.0),
-                "motion": bool(self.cfg.get("motion", True))}
+                "motion": bool(self.cfg.get("motion", True)),
+                "accent": self.cfg.get("accent", "#5275ed"),
+                "intensity": self.cfg.get("intensity", 100),
+                "tint": self.cfg.get("tint", False)}
 
     def _bg(self) -> str:
         return "#1b1d21" if self.cfg.get("theme") == "dark" else "#ffffff"
@@ -880,6 +885,7 @@ class App:
             time.sleep(0.12)
         self._hotkeys = core.HotkeyThread(bindings, self.q)
         self._hotkeys.start()
+        self._sync_tray_state()
         self.log(f"实际快捷键: {self.hotkey_map}")
         if self.hotkey_map.get("capture") and self.hotkey_map["capture"] != self.cfg.get("hotkey"):
             self.q.put(("hotkey_fallback", self.hotkey_map["capture"]))
@@ -896,6 +902,7 @@ class App:
     def _sync_tray_state(self):
         try:
             if self._tray is not None:
+                self._tray.capture_key = self.hotkey_map.get("capture", "")
                 self._tray.is_dark = str(self.cfg.get("theme")) == "dark"
                 self._tray.startup_on = bool(core.startup_enabled())
         except Exception:
@@ -970,7 +977,6 @@ class App:
             self.quit()
 
     def _handle_tray(self, cmd):
-        tray = core.TrayIcon
         if cmd == "capture":
             self.begin_capture(False)
         elif cmd == "fullscreen":
@@ -987,6 +993,15 @@ class App:
             self._sync_tray_state()
             self.toast(("已开启开机自启" if on else "已关闭开机自启") if ok
                        else "设置开机自启失败，详见 app.log")
+        elif cmd == "achievements":
+            self.open_achievements()
+        elif cmd == "data":
+            result = self.open_data_folder()
+            if not result["ok"]:
+                self.toast(result["error"], error=True)
+        elif cmd == "restart":
+            if not self.closing:
+                core.restart_app(self, __file__)
         elif cmd == "quit":
             self.quit()
 
@@ -1051,6 +1066,8 @@ class App:
             self.toast(msg, 3600)
         if newly:
             self._refresh_achv_ui()
+            for ref in (self.result, self.settings, self.history, self.achievements):
+                self.push(ref, "__celebrate")
         return newly
 
     # ------------------------------------------------------------------
@@ -1087,13 +1104,16 @@ class App:
             seq = int(core.USER32.GetClipboardSequenceNumber())
         except Exception:
             pass
-        data = None
-        if not seq or seq != self._clip_seq:
-            self._clip_seq = seq
-            try:
-                data = ImageGrab.grabclipboard()
-            except Exception:
-                data = None
+        if seq and seq == self._clip_seq:
+            return
+        try:
+            data = ImageGrab.grabclipboard()
+        except OSError:
+            # Clipboard may be temporarily locked by the copying application.
+            return
+        except Exception:
+            data = None
+        self._clip_seq = seq
         img = None
         if isinstance(data, Image.Image):
             img = data
@@ -1117,7 +1137,10 @@ class App:
             return
         if self.cfg.get("clipboard_text_watch", True):
             text = core.clipboard_get_text()
-            if len((text or "").strip()) >= 6:
+            if text is None:
+                self._clip_seq = 0
+                return
+            if len(text.strip()) >= 6:
                 sig = hashlib.md5(text.encode("utf-8", "ignore")).hexdigest()
                 if sig != self._clip_text_seen:
                     self._clip_text_seen = sig
@@ -1656,18 +1679,9 @@ class App:
                 pass
         if clear:
             self._askbar_state = None
+            self.push(self.askbar, "__abSetState", None)
 
-    def _askbar_preview_plan(self):
-        st = self._askbar_state or {}
-        img = st.get("image")
-        if img is None:
-            return None
-        sw = int(core.USER32.GetSystemMetrics(0) or 0)
-        sh = int(core.USER32.GetSystemMetrics(1) or 0)
-        if sw <= 0:
-            sw = img.width
-        if sh <= 0:
-            sh = img.height
+    def _askbar_preview_plan(self, img, sw, sh):
         factor = min(sw * 0.82 / max(1, img.width),
                      sh * 0.82 / max(1, img.height), 1.0)
         pw = max(1, int(round(img.width * factor)))
@@ -1677,15 +1691,18 @@ class App:
         lh = max(1, int(round(ph / scale)))
         return img, lw, lh, pw, ph, factor
 
-    def askbar_preview_payload(self):
+    def askbar_preview_payload(self, index=None):
         try:
-            plan = self._askbar_preview_plan()
-            if plan is None or self._askbar_preview_geometry is None:
+            geom = self._askbar_preview_geometry
+            if geom is None:
                 return {"ok": False, "image": ""}
-            img, _lw, _lh, pw, ph, factor = plan
-            shown = img.resize((pw, ph), Image.LANCZOS) if factor < 0.9999 else img
-            return {"ok": True, "image": wc.image_data_url(shown),
-                    "token": self._askbar_preview_token}
+            images = geom["images"]
+            if index is None:
+                index = geom["index"]
+            if type(index) is not int or not 0 <= index < len(images):
+                return {"ok": False}
+            return {"ok": True, "image": wc.image_data_url(images[index]),
+                    "index": index, "count": len(images), "token": self._askbar_preview_token}
         except Exception:
             self.log("准备截图预览失败：\n" + traceback.format_exc())
             return {"ok": False, "image": ""}
@@ -1713,7 +1730,6 @@ class App:
 
     def _reveal_askbar_preview_async(self, token):
         def work():
-            time.sleep(0.08)
             if (self.askbar_preview is None or
                     self._askbar_preview_token != token or
                     not self._askbar_preview_ready):
@@ -1722,6 +1738,9 @@ class App:
             hwnd = _hwnd(T_ASKBAR_PREVIEW)
             if not geom or not hwnd:
                 return
+            if DWM:
+                disabled = wintypes.BOOL(True)
+                DWM.DwmSetWindowAttribute(hwnd, 3, ctypes.byref(disabled), ctypes.sizeof(disabled))
             _allow_popup_activation(hwnd)
             _place(hwnd, geom["x"], geom["y"], geom["w"], geom["h"],
                    topmost=True, show=False)
@@ -1741,18 +1760,36 @@ class App:
             if not geom or not hwnd:
                 return {"ok": False}
             self._askbar_preview_ready = True
-            _place(hwnd, geom["off_x"], geom["off_y"], geom["w"], geom["h"],
-                   topmost=True, show=False)
             self._reveal_askbar_preview_async(self._askbar_preview_token)
             return {"ok": True}
         except Exception:
             self.log("准备显示截图预览失败：\n" + traceback.format_exc())
             return {"ok": False}
 
+    def askbar_drag_preview(self, ref, x, y):
+        if ref is None or ref is not self.askbar_preview or not self._askbar_preview_ready:
+            return False
+        hwnd = _hwnd(T_ASKBAR_PREVIEW)
+        if not hwnd:
+            return False
+        pt = wintypes.POINT()
+        if not U.GetCursorPos(ctypes.byref(pt)):
+            return False
+        return _place(hwnd, pt.x - x, pt.y - y, show=False)
+
     def askbar_open_preview(self):
+        return self._open_image_preview((self._askbar_state or {}).get("image"))
+
+    def result_open_preview(self, index):
+        session = self.result_session
+        images = tuple(session.images) if session is not None else ()
+        if type(index) is not int or not 0 <= index < len(images):
+            return {"ok": False, "error": "截图已不存在"}
+        return self._open_image_preview(images[index], images, index)
+
+    def _open_image_preview(self, image, images=(), index=0):
         try:
-            st = self._askbar_state or {}
-            if st.get("image") is None:
+            if image is None:
                 return {"ok": False, "error": "没有可预览的图片"}
             if self.askbar_menu is not None:
                 menu_kind = self._askbar_menu_kind or ""
@@ -1763,42 +1800,36 @@ class App:
                     except Exception:
                         pass
             preview = self.askbar_preview
+            geom = self._askbar_preview_geometry
+            if preview is not None and geom and geom["plan"][0] is not image:
+                self.askbar_preview = None
+                self._askbar_preview_token += 1
+                self._close_window(preview)
+                preview = None
             if preview is not None and not getattr(preview, "closed", False):
                 if self._askbar_preview_ready:
-                    geom = self._askbar_preview_geometry
-                    hwnd = _hwnd(T_ASKBAR_PREVIEW)
-                    if hwnd and geom:
-                        _place(hwnd, geom["x"], geom["y"], geom["w"], geom["h"],
-                               topmost=True, show=False)
                     self._bring_front_async(T_ASKBAR_PREVIEW, delay=0.05)
                 if self.askbar is not None:
                     self.push(self.askbar, "__abPreview", True)
                 return {"ok": True}
-            plan = self._askbar_preview_plan()
-            if plan is None:
-                return {"ok": False, "error": "没有可预览的图片"}
+            wx, wy, ww, wh = core.monitor_work_area(*self._cursor_pos())
+            plan = self._askbar_preview_plan(image, ww, wh)
             _img, lw, lh, pw, ph, _factor = plan
-            try:
-                wx, wy, ww, wh = core.work_area()
-            except Exception:
-                sw = int(core.USER32.GetSystemMetrics(0) or 0)
-                sh = int(core.USER32.GetSystemMetrics(1) or 0)
-                wx, wy, ww, wh = 0, 0, sw or 1280, sh or 720
             px = wx + max(0, (ww - pw) // 2)
             py = wy + max(0, (wh - ph) // 2)
             vx, vy, vw, _vh = _virtual_screen_rect()
+            off_x = vx + vw + 1000
             scale = _system_scale() or 1.0
             self._askbar_preview_token += 1
             token = self._askbar_preview_token
             self._askbar_preview_geometry = {
-                "x": int(px), "y": int(py), "w": int(pw), "h": int(ph),
-                "off_x": vx + vw + 1000, "off_y": vy,
+                "images": images or (image,), "index": index, "plan": plan, "x": int(px), "y": int(py), "w": int(pw), "h": int(ph),
             }
             self._askbar_preview_ready = False
             ref = self._create_window(
                 "askbar_preview", T_ASKBAR_PREVIEW, "askbar_preview.html",
                 wc.AskBarPreviewApi, width=lw, height=lh, hidden=False,
-                x=int(round((vx + vw + 1000) / scale)),
+                x=int(round(off_x / scale)),
                 y=int(round(vy / scale)),
                 frameless=True, on_top=True, resizable=False, min_size=(1, 1),
                 focus=False, background="#000000")
@@ -1807,8 +1838,6 @@ class App:
             hwnd = _hwnd(T_ASKBAR_PREVIEW)
             if hwnd:
                 _mark_tool_window(hwnd)
-                _place(hwnd, vx + vw + 1000, vy, pw, ph,
-                       topmost=True, show=False)
             self._watch_askbar_preview_async(token)
             if self.askbar is not None:
                 self.push(self.askbar, "__abPreview", True)
@@ -2458,13 +2487,15 @@ class App:
         return True
 
     # ---- 导出 / 朗读 / 贴图 ----
-    def _export_markdown(self, s):
-        if not s.doc.strip():
+    def _export_markdown_text(self, text):
+        if not text.strip():
             return {"ok": False, "message": "还没有内容可以导出"}
         try:
             out = core.desktop_dir() / f"截问_{time.strftime('%Y%m%d_%H%M%S')}.md"
+            if out.exists():
+                out = out.with_name(f"{out.stem}_{time.time_ns()}{out.suffix}")
             head = f"# 截问 SnapAsk · {time.strftime('%Y-%m-%d %H:%M')}\n\n"
-            out.write_text(head + s.doc, encoding="utf-8")
+            out.write_text(head + text, encoding="utf-8")
             self._stats_event("exports")
             return {"ok": True, "message": f"已导出 {out.name}"}
         except Exception as exc:  # noqa: BLE001
@@ -2588,7 +2619,7 @@ class App:
         s = self.result_session
         if s is None:
             return {"ok": False, "message": "窗口已关闭"}
-        return self._export_markdown(s)
+        return self._export_markdown_text(s.doc)
 
     def result_export_card(self):
         s = self.result_session
@@ -2602,7 +2633,7 @@ class App:
             return {"ok": False, "message": "窗口已关闭"}
         return self._export_csv(s)
 
-    def result_speak(self):
+    def result_speak(self, message=None):
         s = self.result_session
         if s is None:
             return False
@@ -2611,7 +2642,7 @@ class App:
                 core.stop_speaking()
                 self._speaking = False
                 return False
-            text = wc.plain_answer(s.doc)
+            text = wc.plain_answer(message if message is not None else s.doc)
             if not text:
                 return {"ok": False, "message": "还没有可朗读的内容"}
             ok = core.speak_text(text)
@@ -2632,15 +2663,16 @@ class App:
             return
         try:
             imgs = session.images
-            core.history_append({
-                "ts": time.strftime("%Y-%m-%d %H:%M"),
-                "question": (session.question or "").strip(),
-                "answer": session.doc or "",
-                "model": session.model_name(),
-                "persona": str(self.cfg.get("persona") or ""),
-                "images": len(imgs),
-                "thumb": core._thumb_b64(imgs[-1]) if imgs else "",
-            })
+            with self._history_lock:
+                core.history_append({
+                    "ts": time.strftime("%Y-%m-%d %H:%M"),
+                    "question": (session.question or "").strip(),
+                    "answer": session.doc or "",
+                    "model": session.model_name(),
+                    "persona": str(self.cfg.get("persona") or ""),
+                    "images": len(imgs),
+                    "thumb": core._thumb_b64(imgs[-1]) if imgs else "",
+                })
         except Exception:
             self.log("保存历史失败：\n" + traceback.format_exc())
 
@@ -3025,6 +3057,7 @@ class App:
             "magnifier", "ollama_base", "ollama_model", "ollama_fallback",
             "hotkey", "fullscreen_hotkey", "attach_hotkey", "save_hotkey", "quit_hotkey",
             "api_base", "model", "max_tokens", "font_scale", "dark_theme", "theme", "motion",
+            "accent", "intensity", "tint",
         }
         hotkey_keys = {"hotkey", "fullscreen_hotkey", "attach_hotkey",
                        "save_hotkey", "quit_hotkey"}
@@ -3040,6 +3073,10 @@ class App:
                 return {"ok": False, "error": "预设问题格式错误"}
             patch["ask_presets"] = [str(x).strip() for x in patch["ask_presets"]
                                     if str(x).strip()][:12]
+        if "accent" in patch and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(patch["accent"])):
+            return {"ok": False, "error": "主题颜色格式错误"}
+        if "intensity" in patch and patch["intensity"] not in (50, 100, 150):
+            return {"ok": False, "error": "动效强度无效"}
         old_theme = str(self.cfg.get("theme") or "light")
         old_scale = float(self.cfg.get("font_scale", 1.0) or 1.0)
         changed = set()
@@ -3081,6 +3118,9 @@ class App:
             self.push(self.result, "__rsConfig", {
                 "auto_fit": bool(self.cfg.get("auto_fit", True)),
             })
+        if changed & {"accent", "intensity", "tint"}:
+            for ref in (self.askbar, self.result, self.settings, self.history, self.achievements, self.annotate):
+                self.push(ref, "__visual", self.appearance())
         if "motion" in changed:
             new_motion = bool(self.cfg.get("motion", True))
             for ref in (self.overlay, self.askbar, self.result, self.settings,
@@ -3343,16 +3383,25 @@ class App:
                 "persona": str(rec.get("persona") or ""),
                 "images": int(rec.get("images", 0) or 0),
                 "fav": bool(rec.get("fav")),
+                "thumb": rec.get("thumb") or "",
+                "key": App._history_key(rec),
             })
         return out
 
+    @staticmethod
+    def _history_key(record):
+        data = json.dumps(record, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(data.encode()).hexdigest()
+
     def _history_save(self, records):
+        temp = core.HISTORY_PATH.with_suffix(".jsonl.tmp")
         try:
-            with open(core.HISTORY_PATH, "w", encoding="utf-8") as f:
+            with temp.open("w", encoding="utf-8") as f:
                 for rec in reversed(records):
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            temp.replace(core.HISTORY_PATH)
             return True
-        except Exception:
+        except OSError:
             self.log("保存历史失败：\n" + traceback.format_exc())
             return False
 
@@ -3368,35 +3417,43 @@ class App:
         rec["fav"] = bool(rec.get("fav"))
         return {"ok": True, "record": rec}
 
-    def history_delete(self, index):
-        try:
-            index = int(index)
-        except Exception:
-            return {"ok": False, "error": "索引错误"}
-        records = core.history_load()
-        if not (0 <= index < len(records)):
-            return {"ok": False, "error": "记录不存在"}
-        del records[index]
-        if not self._history_save(records):
-            return {"ok": False, "error": "保存历史失败"}
-        return {"ok": True, "message": "已删除",
-                "records": self._history_public(records), "total": len(records)}
+    def history_change(self, action, index=None, key=None):
+        with self._history_lock:
+            records = core.history_load(limit=0)
+            if action == "undo":
+                saved = self._deleted_record
+                if not saved or time.monotonic() > saved[0]:
+                    self._deleted_record = None
+                    return {"ok": False, "error": "撤销时间已过"}
+                _, offset, rec = saved
+                records.insert(max(0, len(records) - offset), rec)
+                message = "已恢复"
+            else:
+                if type(index) is not int or not 0 <= index < len(records):
+                    return {"ok": False, "error": "记录不存在"}
+                rec = records[index]
+                if key and key != self._history_key(rec):
+                    return {"ok": False, "error": "记录已更新，请重新选择"}
+                if action == "delete":
+                    records.pop(index)
+                    message = "已删除"
+                else:
+                    rec["fav"] = not rec.get("fav")
+                    message = "已收藏" if rec["fav"] else "已取消收藏"
+            if not self._history_save(records):
+                return {"ok": False, "error": "保存历史失败"}
+            if action == "delete":
+                self._deleted_record = (time.monotonic() + 10, len(records) - index, rec)
+            elif action == "undo":
+                self._deleted_record = None
+            return {"ok": True, "records": self._history_public(records[:400]),
+                    "total": len(records), "message": message, "fav": bool(rec.get("fav"))}
 
-    def history_toggle_favorite(self, index):
-        try:
-            index = int(index)
-        except Exception:
-            return {"ok": False, "error": "索引错误"}
-        records = core.history_load()
-        if not (0 <= index < len(records)):
-            return {"ok": False, "error": "记录不存在"}
-        rec = records[index]
-        rec["fav"] = not bool(rec.get("fav"))
-        if not self._history_save(records):
-            return {"ok": False, "error": "保存历史失败"}
-        return {"ok": True, "fav": bool(rec.get("fav")),
-                "message": "已收藏" if rec.get("fav") else "已取消收藏",
-                "records": self._history_public(records), "total": len(records)}
+    def history_delete(self, index, key=None):
+        return self.history_change("delete", index, key)
+
+    def history_toggle_favorite(self, index, key=None):
+        return self.history_change("favorite", index, key)
 
     def history_export_all(self, indices=None):
         try:
@@ -3732,7 +3789,10 @@ def main() -> int:
         core.signal_event(core.CAPTURE_EVENT)
         return 0
 
-    if not core.acquire_instance():
+    if "--restart" in args:
+        if not core.acquire_after_restart():
+            return 1
+    elif not core.acquire_instance():
         try:
             core.signal_event(core.CAPTURE_EVENT)
         except Exception:

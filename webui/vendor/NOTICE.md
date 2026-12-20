@@ -15,3 +15,5 @@ Third-party assets bundled locally (no network needed at runtime):
 - siriwave.umd.min.js (SiriWave 2.4.0) — MIT License
   https://github.com/kopiro/siriwave
   License text: LICENSE-siriwave.txt
+
+- KaTeX 0.16.22 (MIT), DOMPurify 3.3.3 (Apache-2.0 or MPL-2.0), canvas-confetti 1.9.3 (ISC), Lucide 0.468.0 (ISC/MIT). See LICENSE-* files. Lucide icons are embedded as SVG symbols.

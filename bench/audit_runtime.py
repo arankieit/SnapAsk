@@ -194,38 +194,27 @@ check("提示条创建", t_tooltip)
 
 # 7. 剪贴板：序列号未变时不该抓图
 def t_clip():
-    calls = {"n": 0}
-    orig_grab = A.ImageGrab.grabclipboard
+    from unittest.mock import Mock, patch
 
-    def fake_grab():
-        calls["n"] += 1
-        return Image.new("RGB", (100, 80), "#fff")
-
-    A.ImageGrab.grabclipboard = fake_grab
-    A.USER32.GetClipboardSequenceNumber = lambda: 777
     stub = A.App.__new__(A.App)
-    stub.cfg = dict(A.DEFAULTS)
-    stub.cfg["clipboard_watch"] = True
-    stub.askbar = None
-    stub.overlay = None
-    stub._capturing = False
-    stub._closing = False
+    stub.cfg = dict(A.DEFAULTS, clipboard_watch=True, clipboard_text_watch=True)
+    stub.askbar = stub.overlay = None
+    stub._capturing = stub._closing = False
     stub._clip_seq = 777
-    stub._clip_seen = "x"
-    stub.root = root
-    stub.q = queue.Queue()
-    stub.toast = lambda *a, **k: None
-    stub._open_askbar_from_clip = lambda img: calls.__setitem__("opened", True)
+    stub.root = Mock()
+    stub._open_askbar_from_clip = Mock()
     stub._clip_signature = lambda img: "sig"
-    A.App._clip_tick(stub)
-    root.update()
-    assert calls["n"] == 0, f"剪贴板没变还是抓了 {calls['n']} 次"
-    # 序列号变化 -> 应抓一次
-    A.USER32.GetClipboardSequenceNumber = lambda: 778
-    A.App._clip_tick(stub)
-    root.update()
-    assert calls["n"] == 1, f"序列号变化后抓图次数 = {calls['n']}"
-    A.ImageGrab.grabclipboard = orig_grab
+    img = Image.new("RGB", (100, 80), "#fff")
+    with patch.object(A.USER32, "GetClipboardSequenceNumber", side_effect=[777, 778]), \
+            patch.object(A.ImageGrab, "grabclipboard", return_value=img) as grab, \
+            patch.object(A, "clipboard_get_text", return_value="") as text, \
+            patch.object(A, "clipboard_owner_exe", return_value="test.exe"):
+        stub._clip_tick()
+        grab.assert_not_called()
+        text.assert_not_called()
+        stub._clip_tick()
+        grab.assert_called_once()
+        stub._open_askbar_from_clip.assert_called_once_with(img)
 check("剪贴板序列号短路", t_clip)
 
 

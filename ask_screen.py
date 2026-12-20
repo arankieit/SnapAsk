@@ -123,6 +123,11 @@ USER32.GetParent.restype = wintypes.HWND
 
 KERNEL32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 KERNEL32.CreateMutexW.restype = wintypes.HANDLE
+KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+USER32.DestroyMenu.argtypes = [wintypes.HMENU]
+USER32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+USER32.DestroyWindow.argtypes = [wintypes.HWND]
+USER32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
 KERNEL32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
 KERNEL32.CreateEventW.restype = wintypes.HANDLE
 KERNEL32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
@@ -384,8 +389,39 @@ def parse_hotkey(spec: str):
 
 def acquire_instance() -> bool:
     global _mutex
-    _mutex = KERNEL32.CreateMutexW(None, False, MUTEX_NAME)
-    return KERNEL32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    handle = KERNEL32.CreateMutexW(None, False, MUTEX_NAME)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        KERNEL32.CloseHandle(handle)
+        return False
+    _mutex = handle
+    return True
+
+
+def restart_app(app, entry: str) -> None:
+    """Launch a waiting successor before releasing this instance."""
+    command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        command.append(str(Path(entry).resolve()))
+    try:
+        subprocess.Popen(command + ["--restart"], env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
+    except OSError:
+        log("重启失败：\n" + traceback.format_exc())
+        app.toast("重启失败，详见 app.log", error=True)
+        return
+    app.quit()
+
+
+def acquire_after_restart() -> bool:
+    # Close each failed mutex handle so the departing instance can release it.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if acquire_instance():
+            return True
+        time.sleep(.15)
+    log("重启超时：旧实例尚未退出")
+    return False
 
 
 def signal_event(name: str) -> None:
@@ -483,6 +519,7 @@ class TrayIcon:
     WM_TRAY = 0x8001
     CMD_CAPTURE, CMD_FULL, CMD_HISTORY, CMD_SETTINGS, CMD_QUIT = 1, 2, 3, 4, 5
     CMD_THEME, CMD_STARTUP = 6, 7
+    CMD_RESTART, CMD_DATA, CMD_ACHIEVEMENTS = 8, 9, 10
 
     def __init__(self, tip: str, on_command):
         self.on_command = on_command
@@ -509,6 +546,24 @@ class TrayIcon:
             if not self.hwnd:
                 log("托盘窗口创建失败")
                 return
+            # Explorer may send notifications synchronously, bypassing GetMessage.
+            # Forward them to our queue and show the menu outside the callback.
+            comctl = ctypes.WinDLL("comctl32")
+            proc_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                           wintypes.WPARAM, wintypes.LPARAM, ctypes.c_size_t, ctypes.c_size_t)
+            comctl.SetWindowSubclass.argtypes = [wintypes.HWND, proc_type, ctypes.c_size_t, ctypes.c_size_t]
+            comctl.DefSubclassProc.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            comctl.DefSubclassProc.restype = ctypes.c_ssize_t
+
+            @proc_type
+            def notify(hwnd, message, wp, lp, subclass, ref):
+                if message == self.WM_TRAY:
+                    USER32.PostThreadMessageW(self._tid, message, wp, lp)
+                    return 0
+                return comctl.DefSubclassProc(hwnd, message, wp, lp)
+
+            if not comctl.SetWindowSubclass(self.hwnd, notify, 1, 0):
+                log("托盘窗口子类化失败，使用队列通知")
             icon = 0
             for path in (RES_DIR / "icon.ico", BASE_DIR / "icon.ico"):
                 try:
@@ -555,19 +610,25 @@ class TrayIcon:
                         break
 
             msg = wintypes.MSG()
-            while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == self.WM_TRAY:
                     low = msg.lParam & 0xFFFF
                     if low == 0x0202:                # WM_LBUTTONUP
                         self._emit("capture")
-                    elif low == 0x0205:              # WM_RBUTTONUP
+                    elif low in (0x0205, 0x007B):    # WM_RBUTTONUP / WM_CONTEXTMENU
                         self._menu()
+                else:
+                    USER32.DispatchMessageW(ctypes.byref(msg))
             try:
                 SHELL32.Shell_NotifyIconW(2, ctypes.byref(self._nid))   # NIM_DELETE
             except Exception:
                 pass
         except Exception:
             log("托盘线程异常：\n" + traceback.format_exc())
+        finally:
+            if self.hwnd:
+                USER32.DestroyWindow(self.hwnd)
+                self.hwnd = None
 
     def _emit(self, cmd: str) -> None:
         try:
@@ -576,22 +637,30 @@ class TrayIcon:
             log("托盘命令失败：\n" + traceback.format_exc())
 
     def _menu(self) -> None:
+        menu = None
         try:
             USER32.SetForegroundWindow(self.hwnd)
             menu = USER32.CreatePopupMenu()
+            if not menu:
+                raise ctypes.WinError(ctypes.get_last_error())
+            shortcut = getattr(self, "capture_key", "")
+            capture = "框选截图" + ("\t" + shortcut.upper() if shortcut else "")
             is_dark = bool(getattr(self, "is_dark", False))
             startup_on = bool(getattr(self, "startup_on", False))
-            for text, cid in (("截图（Ctrl+Alt+S）", self.CMD_CAPTURE),
+            for text, cid in ((capture, self.CMD_CAPTURE),
                               ("全屏截图", self.CMD_FULL),
                               ("", 0),
                               ("对话历史", self.CMD_HISTORY),
+                              ("我的成就", self.CMD_ACHIEVEMENTS),
+                              ("打开数据目录", self.CMD_DATA),
                               ("设置", self.CMD_SETTINGS),
                               ("", 0),
                               ("切换到浅色主题" if is_dark else "切换到深色主题",
                                self.CMD_THEME),
                               ("开机启动", self.CMD_STARTUP),
                               ("", 0),
-                              ("退出", self.CMD_QUIT)):
+                              ("重启 SnapAsk", self.CMD_RESTART),
+                              ("退出 SnapAsk", self.CMD_QUIT)):
                 if cid == 0:
                     USER32.AppendMenuW(menu, 0x800, 0, None)     # MF_SEPARATOR
                 elif cid == self.CMD_STARTUP:
@@ -604,15 +673,18 @@ class TrayIcon:
             cmd = USER32.TrackPopupMenu(menu, 0x100 | 0x2, pt.x, pt.y, 0,
                                         self.hwnd, None)
             USER32.PostMessageW(self.hwnd, 0, 0, 0)
-            USER32.DestroyMenu(menu)
             mapping = {self.CMD_CAPTURE: "capture", self.CMD_FULL: "fullscreen",
                        self.CMD_HISTORY: "history", self.CMD_SETTINGS: "settings",
                        self.CMD_QUIT: "quit", self.CMD_THEME: "theme",
-                       self.CMD_STARTUP: "startup"}
+                       self.CMD_STARTUP: "startup", self.CMD_RESTART: "restart",
+                       self.CMD_DATA: "data", self.CMD_ACHIEVEMENTS: "achievements"}
             if cmd in mapping:
                 self._emit(mapping[cmd])
         except Exception:
             log("托盘菜单失败：\n" + traceback.format_exc())
+        finally:
+            if menu:
+                USER32.DestroyMenu(menu)
 
     def destroy(self) -> None:
         try:
@@ -653,11 +725,11 @@ class HotkeyThread(threading.Thread):
             USER32.PostThreadMessageW(self.tid, WM_QUIT, 0, 0)
 
 
-def clipboard_get_text() -> str:
-    """读剪贴板里的纯文本（CF_UNICODETEXT）；没有就返回空串。"""
+def clipboard_get_text() -> str | None:
+    """没有纯文本时返回空串，暂时无法打开剪贴板时返回 None 以便重试。"""
     try:
         if not USER32.OpenClipboard(None):
-            return ""
+            return None
         try:
             handle = USER32.GetClipboardData(13)      # CF_UNICODETEXT
             if not handle:
@@ -8315,6 +8387,7 @@ class App:
             time.sleep(0.12)
         self._hotkeys = HotkeyThread(bindings, self.q)
         self._hotkeys.start()
+        self._sync_tray_state()
         log(f"实际快捷键: {self.hotkey_map}")
         if self.hotkey_map.get("capture") and self.hotkey_map["capture"] != self.cfg.get("hotkey"):
             self.q.put(("hotkey_fallback", self.hotkey_map["capture"]))
@@ -8352,6 +8425,7 @@ class App:
         if tray is None:
             return
         try:
+            tray.capture_key = self.hotkey_map.get("capture", "")
             tray.is_dark = bool(theme.DARK)
             tray.startup_on = bool(startup_enabled())
         except Exception:
@@ -8629,6 +8703,15 @@ class App:
                 self._sync_tray_state()
                 self.toast(("已开启开机自启" if on else "已关闭开机自启")
                            if ok else "设置开机自启失败，详见 app.log")
+            elif cmd == "achievements":
+                AchievementsWindow(self.root, self)
+            elif cmd == "data":
+                try:
+                    os.startfile(str(DATA_DIR))
+                except OSError as exc:
+                    self.toast(str(exc), error=True)
+            elif cmd == "restart":
+                restart_app(self, __file__)
             elif cmd == "quit":
                 self.quit()
         elif kind == "longshot_status":
@@ -8783,13 +8866,16 @@ class App:
                     seq = int(USER32.GetClipboardSequenceNumber())
                 except Exception:
                     seq = 0
-                data = None
-                if not seq or seq != getattr(self, "_clip_seq", 0):
-                    self._clip_seq = seq
-                    try:
-                        data = ImageGrab.grabclipboard()
-                    except Exception:
-                        data = None
+                if seq and seq == getattr(self, "_clip_seq", 0):
+                    return
+                try:
+                    data = ImageGrab.grabclipboard()
+                except OSError:
+                    # Clipboard may be temporarily locked by the copying application.
+                    return
+                except Exception:
+                    data = None
+                self._clip_seq = seq
                 img = None
                 if isinstance(data, Image.Image):
                     img = data
@@ -8814,6 +8900,9 @@ class App:
                             self._open_askbar_from_clip(img)
                 elif self.cfg.get("clipboard_text_watch", True):
                     text = clipboard_get_text()
+                    if text is None:
+                        self._clip_seq = 0
+                        return
                     if len(text.strip()) >= 6:
                         import hashlib
                         sig = hashlib.md5(text.encode("utf-8", "ignore")).hexdigest()
@@ -8826,10 +8915,11 @@ class App:
                                 self._open_askbar_from_text(text)
         except Exception:
             log("剪贴板监听失败：\n" + traceback.format_exc())
-        try:
-            self.root.after(400, self._clip_tick)
-        except tk.TclError:
-            pass
+        finally:
+            try:
+                self.root.after(400, self._clip_tick)
+            except tk.TclError:
+                pass
 
     def _open_askbar_from_text(self, text: str) -> None:
         if self.askbar is not None or self.overlay is not None:
@@ -9271,7 +9361,10 @@ def main() -> int:
         signal_event(QUIT_EVENT)
         return 0
 
-    if not acquire_instance():
+    if "--restart" in args:
+        if not acquire_after_restart():
+            return 1
+    elif not acquire_instance():
         # 已有实例在跑：直接让它开始一次框选，比弹"已经在运行"更有用
         try:
             signal_event(CAPTURE_EVENT)
