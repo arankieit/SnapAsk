@@ -52,7 +52,7 @@ from tkinter import ttk
 # --------------------------------------------------------------------------
 
 APP_NAME = "截问 SnapAsk"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 if getattr(sys, "frozen", False):
     # 打包成 exe：数据写在 exe 旁边，资源从解包目录读
     BASE_DIR = Path(sys.executable).resolve().parent
